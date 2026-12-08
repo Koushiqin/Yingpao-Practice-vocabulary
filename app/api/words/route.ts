@@ -1,0 +1,15 @@
+import { addSystemWord, searchSystemWords } from "../../../lib/words";
+
+export async function GET(request: Request) {
+  return Response.json(await searchSystemWords(new URL(request.url).searchParams));
+}
+
+export async function POST(request: Request) {
+  const data = await request.json().catch(() => null);
+  if (typeof data?.bookId !== "string" || !data.bookId || typeof data.wordId !== "string" || !data.wordId) {
+    return Response.json({ error: "请选择自建词书和系统词条。" }, { status: 400 });
+  }
+  const result = await addSystemWord(data.bookId, data.wordId);
+  if (!result) return Response.json({ error: "找不到自建词书或系统词条。" }, { status: 404 });
+  return Response.json(result, { status: result.added ? 201 : 200 });
+}

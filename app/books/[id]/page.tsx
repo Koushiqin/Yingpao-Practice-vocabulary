@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { bookPageNumber, getDemoBook } from "../../../lib/books";
 import { BookForm } from "../book-form";
+import { SystemWordSearch } from "../system-word-search";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -14,7 +15,8 @@ export default async function BookPage({ params, searchParams }: Props) {
   const page = bookPageNumber(typeof pageParam === "string" ? pageParam : undefined);
   const book = await getDemoBook(id, page);
   if (!book || page > book.pageCount) notFound();
-  const endpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/books";
+  const basePath = process.env.VOCAB_BASE_PATH ?? "";
+  const endpoint = basePath + "/api/books";
 
   return (
     <>
@@ -23,7 +25,12 @@ export default async function BookPage({ params, searchParams }: Props) {
         <h1>{book.title}</h1>
       </header>
       <BookForm action="set-enabled" endpoint={endpoint} bookId={id} enabled={book.enabled} />
-      {book.kind === "CUSTOM" && <BookForm action="add-word" endpoint={endpoint} bookId={id} />}
+      {book.kind === "CUSTOM" && (
+        <>
+          <BookForm action="add-word" endpoint={endpoint} bookId={id} />
+          <SystemWordSearch endpoint={basePath + "/api/words"} bookId={id} />
+        </>
+      )}
       <section className="book-card book-detail" aria-labelledby="book-words">
         <h2 id="book-words">词条</h2>
         {book.members.length ? (
