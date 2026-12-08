@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AnswerInput, AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
+import type { AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
 import { reviewEmptyMessage } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
+import { postStudy } from "../../lib/study-client";
 
 const kindNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
 
@@ -23,25 +24,15 @@ function Spelling({ spelling, annotations }: Pick<StudyCard, "spelling" | "annot
   return <h2 className="study-spelling" lang="en">{fragments}{spelling.slice(end)}</h2>;
 }
 
-async function request<T>(endpoint: string, input: AnswerInput | { action: "start" }): Promise<T> {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok) {
-    const error = await response.json().catch(() => null);
-    throw new Error(error?.message ?? "学习请求失败，请重试。");
-  }
-  return response.json();
-}
-
-export function LearningCard({ endpoint, review = false }: { endpoint: string; review?: boolean }) {
+export function LearningCard({ endpoint, sessionsEndpoint, review = false }: {
+  endpoint: string; sessionsEndpoint: string; review?: boolean;
+}) {
   const [state, setState] = useState<LearningState | null>(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AnswerResult | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
+  const [ended, setEnded] = useState(false);
   const busy = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
@@ -52,8 +43,9 @@ export function LearningCard({ endpoint, review = false }: { endpoint: string; r
     setPending(true);
     setError("");
     try {
-      const data = await request<LearningState>(endpoint, { action: "start" });
+      const data = await postStudy<LearningState>(endpoint, { action: "start" });
       setState(data);
+      setEnded(false);
       setTesting(false);
       setResult(null);
     } catch (failure) {
@@ -76,7 +68,7 @@ export function LearningCard({ endpoint, review = false }: { endpoint: string; r
     setPending(true);
     setError("");
     try {
-      setResult(await request<AnswerResult>(endpoint, {
+      setResult(await postStudy<AnswerResult>(endpoint, {
         action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer,
       }));
     } catch (failure) {
@@ -87,7 +79,27 @@ export function LearningCard({ endpoint, review = false }: { endpoint: string; r
     }
   }
 
+  async function endGroup(sessionId: string) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      await postStudy(sessionsEndpoint, { action: "end", kind: review ? "REVIEW" : "LEARN", sessionId });
+      setState(null);
+      setResult(null);
+      setTesting(false);
+      setEnded(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "结束学习组失败，请重试。");
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
   const card = state?.card;
+  const sessionId = state?.sessionId;
   return (
     <section className="study-sheet book-card" aria-label={review ? "到期复习" : "新词学习"}>
       {state && (
@@ -102,7 +114,16 @@ export function LearningCard({ endpoint, review = false }: { endpoint: string; r
           <button className="study-option" type="button" disabled={pending} onClick={load}>重新载入题目</button>
         </div>
       )}
-      {!state && pending && <p role="status">正在载入词卡…</p>}
+      {!state && !ended && pending && <p role="status">正在载入词卡…</p>}
+      {ended && (
+        <div className="study-step">
+          <h2 role="status">本组已结束</h2>
+          <div className="study-actions">
+            <button className="button" type="button" disabled={pending} onClick={load}>开始下一组</button>
+            <Link href={routes.home} prefetch={false}>返回首页</Link>
+          </div>
+        </div>
+      )}
       {state && !card && (
         <div className="study-step">
           <h2>{review ? reviewEmptyMessage(state.reviewComplete === true) : "暂无待学新词"}</h2>
@@ -158,6 +179,13 @@ export function LearningCard({ endpoint, review = false }: { endpoint: string; r
           <button className="button" type="button" disabled={pending} onClick={() => setTesting(true)}>开始测试</button>
         </div>
       ))}
+      {sessionId && !result?.finished && (
+        <div className="study-step">
+          <button className="study-option" type="button" disabled={pending} onClick={() => endGroup(sessionId)}>
+            结束本组
+          </button>
+        </div>
+      )}
     </section>
   );
 }

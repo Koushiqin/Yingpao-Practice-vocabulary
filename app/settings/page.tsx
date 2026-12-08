@@ -1,0 +1,22 @@
+import type { Metadata } from "next";
+import { readStudyCapacities } from "../../lib/sessions";
+import { CapacityForm } from "./capacity-form";
+
+export const metadata: Metadata = { title: "学习设置" };
+export const dynamic = "force-dynamic";
+
+export default async function SettingsPage() {
+  const { learnCapacity, reviewCapacity } = await readStudyCapacities();
+  const endpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/sessions";
+  return (
+    <>
+      <header className="page-heading"><h1>学习设置</h1></header>
+      <section className="book-card study-sheet" aria-labelledby="capacity-title">
+        <h2 id="capacity-title">每组词数</h2>
+        <p id="capacity-help">输入 1–100 的整数。设置从对应类型的下一组生效。</p>
+        <CapacityForm endpoint={endpoint} kind="LEARN" initialCapacity={learnCapacity} />
+        <CapacityForm endpoint={endpoint} kind="REVIEW" initialCapacity={reviewCapacity} />
+      </section>
+    </>
+  );
+}

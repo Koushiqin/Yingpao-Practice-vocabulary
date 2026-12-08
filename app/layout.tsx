@@ -16,7 +16,10 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         <header className="site-header">
           <nav className="shell nav" aria-label="主导航">
             <Link className="brand" href={routes.home}>背单词</Link>
-            <Link href={routes.books}>词书</Link>
+            <div className="nav-links">
+              <Link href={routes.books}>词书</Link>
+              <Link href={routes.settings}>学习设置</Link>
+            </div>
           </nav>
         </header>
         <main className="shell">{children}</main>

@@ -1,5 +1,6 @@
 ﻿import type { StudyKind } from "@prisma/client";
-import { LearningError, startLearning, submitLearningAnswer } from "./learning";
+import { startLearning, submitLearningAnswer } from "./learning";
+import { LearningError } from "./sessions";
 
 export async function handleStudyRequest(request: Request, kind: StudyKind) {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {

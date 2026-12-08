@@ -4,26 +4,10 @@ import { demoUserId } from "./demo-account";
 import type { AnswerInput, AnswerResult, LearningState } from "./learning-contract";
 import { learningDay } from "./learning-day";
 import { countReviewedToday, reviewCandidates, reviewProgress } from "./review";
+import { inStudyTransaction, LearningError, readStudyCapacities } from "./sessions";
 import { shuffle } from "./shuffle";
 
-const groupSize = 20;
 const dayInMs = 86_400_000;
-
-export class LearningError extends Error {
-  constructor(message: string, readonly status = 409) {
-    super(message);
-  }
-}
-
-function inLearningTransaction<T>(work: (tx: Prisma.TransactionClient, now: Date) => Promise<T>) {
-  return db.$transaction(async (tx) => {
-    // Acquire SQLite's write lock before reading a group or submission. A second
-    // tab then reads the committed result instead of upgrading a stale read.
-    const count = await tx.$executeRaw`UPDATE "User" SET "displayName" = "displayName" WHERE "id" = ${demoUserId}`;
-    if (count === 0) throw new LearningError("请先初始化演示数据。", 503);
-    return work(tx, new Date());
-  });
-}
 
 export async function countLearnedToday(tx: Prisma.TransactionClient = db, now = new Date()) {
   const day = learningDay(now);
@@ -38,13 +22,14 @@ async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now:
   const active = await tx.studySession.findFirst({ where: { userId: demoUserId, kind, active: true } });
   if (active) return active;
 
-  const words = kind === "REVIEW" ? await reviewCandidates(tx, now) : shuffle(await tx.word.findMany({
+  const { learnCapacity, reviewCapacity } = await readStudyCapacities(tx);
+  const words = kind === "REVIEW" ? await reviewCandidates(tx, now, reviewCapacity) : shuffle(await tx.word.findMany({
     where: {
       memberships: { some: { book: { kind: "SYSTEM", enabled: { some: { userId: demoUserId } } } } },
       progress: { none: { userId: demoUserId } },
     },
     select: { id: true },
-  })).slice(0, groupSize);
+  })).slice(0, learnCapacity);
   if (words.length === 0) return null;
 
   const items = words.map(({ id }, position) => ({ wordId: id, position }));
@@ -67,7 +52,7 @@ function readOptions(value: Prisma.JsonValue): string[] {
 }
 
 export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState> {
-  return inLearningTransaction(async (tx, now) => {
+  return inStudyTransaction(async (tx, now) => {
     const session = await activeSession(tx, kind, now);
     const todayLearned = await countLearnedToday(tx, now);
     if (!session) {
@@ -135,7 +120,7 @@ function toAnswerResult(submission: StudySubmission, meaning: string): AnswerRes
 }
 
 export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
-  return inLearningTransaction(async (tx, now) => {
+  return inStudyTransaction(async (tx, now) => {
     const saved = await tx.studySubmission.findUnique({
       where: { userId_id: { userId: demoUserId, id: input.submissionId } },
       include: { question: { select: { meaning: true, item: { select: { session: { select: { kind: true } } } } } } },

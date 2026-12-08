@@ -31,6 +31,7 @@ a:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 4px; 
 .shell { width: min(100% - 2rem, 64rem); margin-inline: auto; }
 .site-header { background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
 .nav { min-height: 4rem; display: flex; align-items: center; justify-content: space-between; }
+.nav-links { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
 .brand { color: var(--color-text); font-weight: 750; text-decoration: none; }
 
 .intro { padding-block: clamp(4rem, 13vw, 8rem); }
@@ -118,3 +119,14 @@ button.button { border: 0; }
 }
 .study-option:hover:enabled { border-color: var(--color-primary); background: var(--color-background); }
 .study-step .notice { width: 100%; }
+
+.capacity-input {
+  width: 6rem;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+.capacity-input:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 4px; }

@@ -5,7 +5,6 @@ import { learningDay } from "./learning-day";
 import { shuffle } from "./shuffle";
 
 const intervals = [1, 2, 4, 7, 15];
-const groupSize = 30;
 
 function dueFilter(now: Date): Prisma.WordProgressWhereInput {
   return {
@@ -40,7 +39,7 @@ export async function reviewSummary(now = new Date()) {
   });
 }
 
-export async function reviewCandidates(tx: Prisma.TransactionClient, now: Date) {
+export async function reviewCandidates(tx: Prisma.TransactionClient, now: Date, groupSize: number) {
   const due = await tx.wordProgress.findMany({
     where: dueFilter(now),
     orderBy: [{ dueOn: "asc" }, { wordId: "asc" }],

@@ -37,3 +37,7 @@ export type AnswerResult = {
   completed: number;
   finished: boolean;
 };
+
+export const studyCapacityRange = { min: 1, max: 100 } as const;
+
+export type StudyCapacities = { learnCapacity: number; reviewCapacity: number };

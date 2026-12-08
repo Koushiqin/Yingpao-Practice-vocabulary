@@ -26,6 +26,14 @@ model User {
   progress    WordProgress[]
   sessions    StudySession[]
   submissions StudySubmission[]
+  studySettings StudySettings?
+}
+
+model StudySettings {
+  userId         String @id
+  learnCapacity  Int    @default(20)
+  reviewCapacity Int    @default(30)
+  user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Book {
