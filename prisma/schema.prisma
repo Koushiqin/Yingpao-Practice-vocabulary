@@ -148,6 +148,7 @@ model StudyQuestion {
   options        Json
   meaning        String
   meaningVersion Int
+  revealedAt     DateTime?
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
 

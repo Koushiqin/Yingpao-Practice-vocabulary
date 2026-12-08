@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
+import type { AnswerInput, AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
 import { reviewEmptyMessage } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 import { postStudy } from "../../lib/study-client";
@@ -59,20 +59,37 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false }: {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (result) feedback.current?.focus();
-    else if (testing || review) heading.current?.focus();
-  }, [result, testing, review, state?.card?.questionId]);
+    else heading.current?.focus();
+  }, [result, testing, review, state?.card?.questionId, state?.card?.meaning]);
 
-  async function submit(card: StudyCard, answer: string) {
+  async function submit(input: AnswerInput) {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
     setError("");
     try {
-      setResult(await postStudy<AnswerResult>(endpoint, {
-        action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer,
-      }));
+      setResult(await postStudy<AnswerResult>(endpoint, input));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "提交失败，请重试。");
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  async function reveal(card: Extract<StudyCard, { mode: "self-assessment" }>) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const { meaning } = await postStudy<{ meaning: string }>(endpoint, {
+        action: "reveal", questionId: card.questionId, submissionId: card.submissionId,
+      });
+      setState((current) => current?.card?.questionId === card.questionId
+        ? { ...current, card: { ...card, meaning } } : current);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "揭晓失败，请重试。");
     } finally {
       busy.current = false;
       setPending(false);
@@ -133,7 +150,9 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false }: {
       {card && result && (
         <div className="study-step">
           <div className="notice" role="status" tabIndex={-1} ref={feedback}>
-            <h2>{result.correct ? "回答正确" : "回答错误"}</h2>
+            <h2>{card.mode === "self-assessment"
+              ? (result.correct ? "自评通过" : "自评未通过")
+              : (result.correct ? "回答正确" : "回答错误")}</h2>
             <p><span lang="en">{card.spelling}</span> · {result.meaning}</p>
             {result.correct ? (
               result.dueOn ? <p>下次复习：<time dateTime={result.dueOn}>{result.dueOn}</time></p>
@@ -148,14 +167,40 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false }: {
           </div>
         </div>
       )}
-      {card && !result && ((testing || review) ? (
+      {card?.mode === "self-assessment" && !result && (
+        <div className="study-step">
+          <h2 ref={heading} tabIndex={-1} className="study-spelling" lang="en">{card.spelling}</h2>
+          {card.meaning === null ? (
+            <>
+              <p>先回忆这个词的释义。</p>
+              <button className="button" type="button" disabled={pending} onClick={() => reveal(card)}>揭晓释义</button>
+            </>
+          ) : (
+            <>
+              <p className="study-meaning" role="status">{card.meaning}</p>
+              <p>你刚才想起释义了吗？</p>
+              <div className="study-actions">
+                <button className="button" type="button" disabled={pending} onClick={() => submit({
+                  action: "self-assess", questionId: card.questionId, submissionId: card.submissionId, passed: true,
+                })}>想起来了</button>
+                <button className="study-option" type="button" disabled={pending} onClick={() => submit({
+                  action: "self-assess", questionId: card.questionId, submissionId: card.submissionId, passed: false,
+                })}>没想起来</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+      {card?.mode === "choice" && !result && ((testing || review) ? (
         <div className="study-step">
           <h2 ref={heading} tabIndex={-1} className="study-spelling" lang="en">{card.spelling}</h2>
           <p id="study-prompt">选择正确的释义</p>
           <ul className="study-options" aria-labelledby="study-prompt">
             {card.options.map((option) => (
               <li key={option}>
-                <button className="study-option" type="button" disabled={pending} onClick={() => submit(card, option)}>
+                <button className="study-option" type="button" disabled={pending} onClick={() => submit({
+                  action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer: option,
+                })}>
                   {option}
                 </button>
               </li>

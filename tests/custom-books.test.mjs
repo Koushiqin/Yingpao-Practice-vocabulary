@@ -89,9 +89,9 @@ test("演示账号管理自建词书和新词来源", async (t) => {
     const { card, total } = await learn(start);
     assert.equal(total, 1);
     assert.equal(card.wordId, first.id);
-    const result = await learn({
-      action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer: card.meaning,
-    });
+    const question = { questionId: card.questionId, submissionId: card.submissionId };
+    await learn({ ...question, action: "reveal" });
+    const result = await learn({ ...question, action: "self-assess", passed: true });
     assert.equal(result.finished, true);
 
     await addWord(bookId, "prudent", "审慎的", 201);

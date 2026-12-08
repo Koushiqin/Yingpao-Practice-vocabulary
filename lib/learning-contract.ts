@@ -1,12 +1,13 @@
-export type StudyCard = {
+export type QuestionRef = { questionId: string; submissionId: string };
+
+export type StudyCard = QuestionRef & {
   wordId: string;
   spelling: string;
-  meaning: string;
   annotations: { start: number; end: number; kind: "PREFIX" | "ROOT" | "SUFFIX"; explanation: string }[];
-  questionId: string;
-  submissionId: string;
-  options: string[];
-};
+} & (
+  | { mode: "choice"; meaning: string; options: string[] }
+  | { mode: "self-assessment"; meaning: string | null; options: [] }
+);
 
 export type LearningState = {
   sessionId: string | null;
@@ -21,12 +22,11 @@ export function reviewEmptyMessage(complete: boolean) {
   return complete ? "今日复习计划已完成" : "暂无待复习词";
 }
 
-export type AnswerInput = {
-  action: "answer";
-  questionId: string;
-  submissionId: string;
-  answer: string;
-};
+export type RevealInput = QuestionRef & { action: "reveal" };
+export type AnswerInput = QuestionRef & (
+  | { action: "answer"; answer: string }
+  | { action: "self-assess"; passed: boolean }
+);
 
 export type AnswerResult = {
   correct: boolean;

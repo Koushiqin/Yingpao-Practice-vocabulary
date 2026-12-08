@@ -1,8 +1,9 @@
 import type { StudyKind } from "@prisma/client";
-import type { AnswerInput } from "./learning-contract";
+import type { AnswerInput, RevealInput } from "./learning-contract";
 
 type StudyRequest =
   | AnswerInput
+  | RevealInput
   | { action: "start" }
   | { action: "end"; kind: StudyKind; sessionId: string }
   | { action: "capacity"; kind: StudyKind; capacity: number };

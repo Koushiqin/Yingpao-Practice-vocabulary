@@ -1,8 +1,9 @@
 import type { Prisma, StudyKind, StudySubmission } from "@prisma/client";
 import { db } from "./db";
 import { demoUserId } from "./demo-account";
-import type { AnswerInput, AnswerResult, LearningState } from "./learning-contract";
+import type { AnswerInput, AnswerResult, LearningState, QuestionRef, StudyCard } from "./learning-contract";
 import { learningDay } from "./learning-day";
+import { questionOptions, readOptions } from "./questions";
 import { countReviewedToday, reviewCandidates, reviewProgress } from "./review";
 import { inStudyTransaction, LearningError, readStudyCapacities } from "./sessions";
 import { shuffle } from "./shuffle";
@@ -46,11 +47,6 @@ function currentItem(tx: Prisma.TransactionClient, sessionId: string) {
   });
 }
 
-function readOptions(value: Prisma.JsonValue): string[] {
-  if (Array.isArray(value) && value.every((option) => typeof option === "string")) return value;
-  throw new Error("Invalid stored learning question options");
-}
-
 export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState> {
   return inStudyTransaction(async (tx, now) => {
     const session = await activeSession(tx, kind, now);
@@ -68,20 +64,10 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
       where: { itemId: item.id, meaningVersion: word.meaningVersion, submission: null },
     });
     if (!question) {
-      const knownMeanings = await tx.word.findMany({
-        where: {
-          meaning: { not: word.meaning },
-          memberships: { some: { book: { kind: "SYSTEM" } } },
-        },
-        distinct: ["meaning"],
-        select: { meaning: true },
-      });
-      const alternatives = shuffle(knownMeanings).slice(0, 3).map(({ meaning }) => meaning);
-      if (alternatives.length === 0) throw new LearningError("当前词条的释义选项不足。");
       question = await tx.studyQuestion.create({
         data: {
           itemId: item.id,
-          options: shuffle([word.meaning, ...alternatives]),
+          options: await questionOptions(tx, word),
           meaning: word.meaning,
           meaningVersion: word.meaningVersion,
         },
@@ -89,20 +75,23 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
     }
     const total = await tx.studyItem.count({ where: { sessionId: session.id } });
     const completed = await tx.studyItem.count({ where: { sessionId: session.id, completed: true } });
+    const base = {
+      wordId: word.id,
+      spelling: word.spelling,
+      annotations: word.annotations.map(({ start, end, kind, explanation }) => ({ start, end, kind, explanation })),
+      questionId: question.id,
+      submissionId: question.submissionId,
+    };
+    const options = readOptions(question.options);
+    const card: StudyCard = options.length
+      ? { ...base, mode: "choice", meaning: question.meaning, options }
+      : { ...base, mode: "self-assessment", meaning: question.revealedAt ? question.meaning : null, options: [] };
     return {
       sessionId: session.id,
       total,
       completed,
       todayLearned,
-      card: {
-        wordId: word.id,
-        spelling: word.spelling,
-        meaning: question.meaning,
-        annotations: word.annotations.map(({ start, end, kind, explanation }) => ({ start, end, kind, explanation })),
-        questionId: question.id,
-        submissionId: question.submissionId,
-        options: readOptions(question.options),
-      },
+      card,
     };
   });
 }
@@ -119,40 +108,65 @@ function toAnswerResult(submission: StudySubmission, meaning: string): AnswerRes
   };
 }
 
+async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef, kind: StudyKind) {
+  const question = await tx.studyQuestion.findUnique({
+    where: { id: input.questionId },
+    include: { item: { include: { session: true, word: true } }, submission: { select: { id: true } } },
+  });
+  if (!question || question.submissionId !== input.submissionId || question.submission) {
+    throw new LearningError("题目已失效，请刷新。");
+  }
+  const { item } = question;
+  if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed) {
+    throw new LearningError("题目已失效，请刷新。");
+  }
+  if (question.meaningVersion !== item.word.meaningVersion || question.meaning !== item.word.meaning) {
+    throw new LearningError("词义已更新，请重新作答。");
+  }
+  const pending = await currentItem(tx, item.sessionId);
+  if (pending?.id !== item.id) throw new LearningError("题目已失效，请刷新。");
+  return question;
+}
+
+export function revealLearningAnswer(input: QuestionRef, kind: StudyKind) {
+  return inStudyTransaction(async (tx, now) => {
+    const question = await pendingQuestion(tx, input, kind);
+    if (readOptions(question.options).length > 0) throw new LearningError("这道题需要选择释义。", 400);
+    if (!question.revealedAt) {
+      await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
+    }
+    return { meaning: question.meaning };
+  });
+}
+
 export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
   return inStudyTransaction(async (tx, now) => {
+    const answer = input.action === "answer" ? input.answer : String(input.passed);
     const saved = await tx.studySubmission.findUnique({
       where: { userId_id: { userId: demoUserId, id: input.submissionId } },
-      include: { question: { select: { meaning: true, item: { select: { session: { select: { kind: true } } } } } } },
+      include: { question: { select: {
+        meaning: true, options: true, item: { select: { session: { select: { kind: true } } } },
+      } } },
     });
     if (saved) {
-      if (saved.questionId !== input.questionId || saved.answer !== input.answer || saved.question.item.session.kind !== kind) {
+      const sameMode = (readOptions(saved.question.options).length === 0) === (input.action === "self-assess");
+      if (!sameMode || saved.questionId !== input.questionId || saved.answer !== answer || saved.question.item.session.kind !== kind) {
         throw new LearningError("这次提交已保存，请刷新查看当前题目。");
       }
       return toAnswerResult(saved, saved.question.meaning);
     }
 
-    const question = await tx.studyQuestion.findUnique({
-      where: { id: input.questionId },
-      include: { item: { include: { session: true, word: true } } },
-    });
-    if (!question || question.submissionId !== input.submissionId) {
-      throw new LearningError("题目已失效，请刷新。");
-    }
+    const question = await pendingQuestion(tx, input, kind);
     const { item } = question;
-    if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed) {
-      throw new LearningError("题目已失效，请刷新。");
-    }
-    if (question.meaningVersion !== item.word.meaningVersion || question.meaning !== item.word.meaning) {
-      throw new LearningError("词义已更新，请重新作答。");
-    }
-    const pending = await currentItem(tx, item.sessionId);
-    if (pending?.id !== item.id) throw new LearningError("题目已失效，请刷新。");
-    if (!readOptions(question.options).includes(input.answer)) {
+    const options = readOptions(question.options);
+    if (input.action === "self-assess") {
+      if (options.length > 0) throw new LearningError("这道题需要选择释义。", 400);
+      if (!question.revealedAt) throw new LearningError("请先揭晓释义。");
+    } else if (!options.includes(answer)) {
       throw new LearningError("请选择题目中的释义。", 400);
     }
 
-    const correct = question.meaning === input.answer;
+    const correct = input.action === "self-assess" ? input.passed : question.meaning === answer;
     let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
     if (kind === "REVIEW") {
       progress = await reviewProgress(tx, item.wordId, correct, now);
@@ -182,7 +196,7 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
         userId: demoUserId,
         id: input.submissionId,
         questionId: question.id,
-        answer: input.answer,
+        answer,
         answeredAt: now,
         correct,
         firstLearnedAt: progress?.firstLearnedAt ?? null,
