@@ -1,0 +1,97 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum BookKind {
+  SYSTEM
+  CUSTOM
+}
+
+enum AnnotationKind {
+  PREFIX
+  ROOT
+  SUFFIX
+}
+
+model User {
+  id          String         @id
+  displayName String
+  books       Book[]
+  enabled     EnabledBook[]
+  progress    WordProgress[]
+}
+
+model Book {
+  id       String        @id
+  title    String
+  kind     BookKind
+  ownerId  String?
+  owner    User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  members  BookWord[]
+  enabled  EnabledBook[]
+
+  @@index([ownerId])
+}
+
+model Word {
+  id          String           @id
+  spelling    String
+  meaning     String
+  source      String?
+  memberships BookWord[]
+  annotations WordAnnotation[]
+  progress    WordProgress[]
+
+  @@index([spelling])
+}
+
+model WordAnnotation {
+  wordId      String
+  start       Int
+  end         Int
+  kind        AnnotationKind
+  explanation String
+  source      String
+  word        Word           @relation(fields: [wordId], references: [id], onDelete: Cascade)
+
+  @@id([wordId, start, end])
+}
+
+model BookWord {
+  bookId  String
+  wordId  String
+  book    Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  word    Word   @relation(fields: [wordId], references: [id], onDelete: Cascade)
+
+  @@id([bookId, wordId])
+  @@index([wordId])
+}
+
+model EnabledBook {
+  userId String
+  bookId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book   Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@id([userId, bookId])
+  @@index([bookId])
+}
+
+model WordProgress {
+  userId         String
+  wordId         String
+  firstLearnedAt DateTime
+  dueOn          String?
+  stage          Int      @default(0)
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  word           Word     @relation(fields: [wordId], references: [id], onDelete: Restrict)
+
+  @@id([userId, wordId])
+  @@index([userId, dueOn])
+  @@index([wordId])
+}
