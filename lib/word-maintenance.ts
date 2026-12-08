@@ -55,15 +55,19 @@ export function editCustomMeaning(wordId: string, meaning: string) {
 
 export function removeFromCustomBook(bookId: string, wordId?: string) {
   return inStudyTransaction(async (tx) => {
-    const book = await tx.book.findFirst({ where: { id: bookId, ...ownedBook }, select: { id: true } });
+    const book = await tx.book.findFirst({
+      where: { id: bookId, ...ownedBook },
+      select: { enabled: { where: { userId: demoUserId }, select: { userId: true } } },
+    });
     if (!book) throw new LearningError("找不到自建词书。", 404);
-    const group = await tx.studySession.findFirst({
+    // Only removing a currently enabled source can change the group's scope.
+    const group = book.enabled.length ? await tx.studySession.findFirst({
       where: { userId: demoUserId, kind: "LEARN", active: true },
       select: { id: true, items: {
         where: { completed: false, skipped: false, wordId, word: { memberships: { some: { bookId } } } },
         select: { id: true },
       } },
-    });
+    }) : null;
 
     if (wordId) {
       const removed = await tx.bookWord.deleteMany({ where: { bookId, wordId } });

@@ -181,4 +181,18 @@ test("整理自建词书和已学词", async (t) => {
     assert.equal(rebuilt.card.meaning, null);
     assert.notEqual(rebuilt.card.questionId, card.questionId);
   });
+
+  await t.test("移除已停用的来源不会跳过因停用而保留的组内词", async () => {
+    const source = await createBook("原启用来源");
+    const other = await createBook("已停用的额外来源");
+    const wordId = await add(source, "steady", "稳定的");
+    await db.bookWord.create({ data: { bookId: other, wordId } });
+    const enable = (enabled) => request(books.POST, { body: { action: "set-enabled", bookId: source, enabled } });
+    await enable(true);
+    const group = await start(learn);
+    assert.equal(group.card.wordId, wordId);
+    await enable(false);
+    await remove(other, wordId);
+    assert.deepEqual(await start(learn), group);
+  });
 });
