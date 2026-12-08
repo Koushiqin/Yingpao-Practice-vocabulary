@@ -41,7 +41,7 @@ async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now:
 
 function currentItem(tx: Prisma.TransactionClient, sessionId: string) {
   return tx.studyItem.findFirst({
-    where: { sessionId, completed: false },
+    where: { sessionId, completed: false, skipped: false },
     orderBy: { position: "asc" },
     include: { word: { include: { annotations: { orderBy: { start: "asc" } } } } },
   });
@@ -73,7 +73,7 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
         },
       });
     }
-    const total = await tx.studyItem.count({ where: { sessionId: session.id } });
+    const total = await tx.studyItem.count({ where: { sessionId: session.id, skipped: false } });
     const completed = await tx.studyItem.count({ where: { sessionId: session.id, completed: true } });
     const base = {
       wordId: word.id,
@@ -117,7 +117,7 @@ async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef,
     throw new LearningError("题目已失效，请刷新。");
   }
   const { item } = question;
-  if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed) {
+  if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed || item.skipped) {
     throw new LearningError("题目已失效，请刷新。");
   }
   if (question.meaningVersion !== item.word.meaningVersion || question.meaning !== item.word.meaning) {
@@ -187,7 +187,7 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
       });
     }
     const completed = await tx.studyItem.count({ where: { sessionId: item.sessionId, completed: true } });
-    const total = await tx.studyItem.count({ where: { sessionId: item.sessionId } });
+    const total = await tx.studyItem.count({ where: { sessionId: item.sessionId, skipped: false } });
     const finished = completed === total;
     if (finished) await tx.studySession.update({ where: { id: item.sessionId }, data: { active: null } });
 

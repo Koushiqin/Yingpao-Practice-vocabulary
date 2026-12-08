@@ -116,6 +116,27 @@ button.button { border: 0; }
 }
 .study-meaning { font-size: 1.25rem; }
 .learned-sheet { margin-bottom: 3rem; }
+.maintenance-controls, .maintenance-editor, .maintenance-editor label { display: grid; gap: 0.35rem; }
+.maintenance-controls { margin-top: 0.25rem; }
+.maintenance-action {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  color: var(--color-primary);
+  background: transparent;
+  text-decoration: underline;
+}
+.maintenance-editor input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  background: var(--color-surface);
+  font: inherit;
+}
+.maintenance-editor input:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
 .learned-filters { align-items: end; }
 .learned-filters label { display: grid; gap: 0.25rem; min-width: 0; }
 .learned-filters select {

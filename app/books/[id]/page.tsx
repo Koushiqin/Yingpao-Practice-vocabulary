@@ -3,6 +3,8 @@ import { notFound } from "next/navigation";
 import { bookPageNumber, getDemoBook } from "../../../lib/books";
 import { BookForm } from "../book-form";
 import { SystemWordSearch } from "../system-word-search";
+import { BookRemoval } from "../book-removal";
+import { MeaningEditor } from "../../learned/meaning-editor";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -23,6 +25,9 @@ export default async function BookPage({ params, searchParams }: Props) {
       <header className="page-heading">
         <Link href="/books">返回词书</Link>
         <h1>{book.title}</h1>
+        {book.kind === "CUSTOM" && (
+          <BookRemoval endpoint={endpoint} bookId={id} target={{ title: book.title }} afterRemoval="/books" />
+        )}
       </header>
       <BookForm action="set-enabled" endpoint={endpoint} bookId={id} enabled={book.enabled} />
       {book.kind === "CUSTOM" && (
@@ -38,7 +43,22 @@ export default async function BookPage({ params, searchParams }: Props) {
             {book.members.map(({ word }) => (
               <div key={word.id}>
                 <dt lang="en">{word.spelling}</dt>
-                <dd>{word.meaning}</dd>
+                <dd>
+                  {word.meaning}
+                  {book.kind === "CUSTOM" && (
+                    <aside className="maintenance-controls" aria-label={`${word.spelling} 的词条操作`}>
+                      {word.id.startsWith("custom-") && (
+                        <MeaningEditor endpoint={basePath + "/api/words"} wordId={word.id} spelling={word.spelling} meaning={word.meaning} />
+                      )}
+                      <BookRemoval
+                        endpoint={endpoint}
+                        bookId={id}
+                        target={{ title: word.spelling, wordId: word.id }}
+                        afterRemoval={page > 1 && book.members.length === 1 ? `/books/${encodeURIComponent(id)}?page=${page - 1}` : undefined}
+                      />
+                    </aside>
+                  )}
+                </dd>
               </div>
             ))}
           </dl>

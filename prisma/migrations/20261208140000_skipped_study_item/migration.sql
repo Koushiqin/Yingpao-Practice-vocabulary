@@ -1,0 +1,1 @@
+ALTER TABLE "StudyItem" ADD COLUMN "skipped" BOOLEAN NOT NULL DEFAULT false;

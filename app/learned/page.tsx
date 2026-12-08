@@ -3,6 +3,7 @@ import Link from "next/link";
 import { learnedQuery, learnedSortLabels, listLearnedBookFilters, listLearnedWords } from "../../lib/learned";
 import { learningDay } from "../../lib/learning-day";
 import { routes } from "../../lib/routes";
+import { MeaningEditor } from "./meaning-editor";
 
 export const metadata: Metadata = { title: "全部已学" };
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export default async function LearnedPage({ searchParams }: Props) {
     if (first !== undefined) params.set(key, first);
   }
   const query = learnedQuery(params);
+  const wordsEndpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/words";
   const [{ items, page, hasNextPage }, books] = await Promise.all([
     listLearnedWords(query),
     listLearnedBookFilters(),
@@ -58,7 +60,12 @@ export default async function LearnedPage({ searchParams }: Props) {
               return (
                 <div key={wordId}>
                   <dt lang="en">{spelling}</dt>
-                  <dd>{meaning}<small>首次完成 <time dateTime={day}>{day}</time></small></dd>
+                  <dd>
+                    {meaning}<small>首次完成 <time dateTime={day}>{day}</time></small>
+                    {wordId.startsWith("custom-") && (
+                      <MeaningEditor endpoint={wordsEndpoint} wordId={wordId} spelling={spelling} meaning={meaning} />
+                    )}
+                  </dd>
                 </div>
               );
             })}

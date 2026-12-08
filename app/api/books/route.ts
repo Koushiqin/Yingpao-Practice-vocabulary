@@ -1,4 +1,6 @@
 import { addDemoBookWord, bookPageNumber, createDemoBook, getDemoBook, setDemoBookEnabled } from "../../../lib/books";
+import { LearningError } from "../../../lib/sessions";
+import { removeFromCustomBook } from "../../../lib/word-maintenance";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -38,4 +40,17 @@ export async function POST(request: Request) {
     return Response.json(result);
   }
   return Response.json({ error: "无法识别词书操作。" }, { status: 400 });
+}
+
+export async function DELETE(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const bookId = searchParams.get("id");
+  const wordId = searchParams.get("wordId");
+  if (!bookId || wordId === "") return Response.json({ error: "请选择要整理的词书或词条。" }, { status: 400 });
+  try {
+    return Response.json(await removeFromCustomBook(bookId, wordId ?? undefined));
+  } catch (error) {
+    if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status });
+    throw error;
+  }
 }

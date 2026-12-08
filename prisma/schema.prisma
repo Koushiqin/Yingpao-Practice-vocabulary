@@ -143,6 +143,7 @@ model StudyItem {
   wordId    String
   position  Int
   completed Boolean         @default(false)
+  skipped   Boolean         @default(false)
   session   StudySession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   word      Word            @relation(fields: [wordId], references: [id], onDelete: Restrict)
   questions StudyQuestion[]

@@ -1,4 +1,6 @@
 import { addSystemWord, searchSystemWords } from "../../../lib/words";
+import { editCustomMeaning } from "../../../lib/word-maintenance";
+import { LearningError } from "../../../lib/sessions";
 
 export async function GET(request: Request) {
   return Response.json(await searchSystemWords(new URL(request.url).searchParams));
@@ -12,4 +14,17 @@ export async function POST(request: Request) {
   const result = await addSystemWord(data.bookId, data.wordId);
   if (!result) return Response.json({ error: "找不到自建词书或系统词条。" }, { status: 404 });
   return Response.json(result, { status: result.added ? 201 : 200 });
+}
+
+export async function PATCH(request: Request) {
+  const data = await request.json().catch(() => null);
+  if (typeof data?.wordId !== "string" || !data.wordId || typeof data.meaning !== "string" || !data.meaning.trim()) {
+    return Response.json({ error: "请选择词条并输入释义。" }, { status: 400 });
+  }
+  try {
+    return Response.json(await editCustomMeaning(data.wordId, data.meaning.trim()));
+  } catch (error) {
+    if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status });
+    throw error;
+  }
 }
