@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { listDemoBooks } from "../../lib/books";
+import { BookForm } from "./book-form";
 
 export const metadata: Metadata = { title: "词书" };
 export const dynamic = "force-dynamic";
@@ -12,6 +14,7 @@ export default async function BooksPage() {
       <header className="page-heading">
         <h1>词书</h1>
       </header>
+      <BookForm action="create" endpoint={(process.env.VOCAB_BASE_PATH ?? "") + "/api/books"} />
       {books.length === 0 ? (
         <p className="notice" role="status">暂无词书。请初始化演示数据后刷新。</p>
       ) : (
@@ -19,8 +22,11 @@ export default async function BooksPage() {
           {books.map((book) => (
             <section className="book-card" key={book.id} aria-labelledby={book.id}>
               <header>
-                <h2 id={book.id}>{book.title}</h2>
-                <p>{book.kind === "SYSTEM" ? "内置词书" : "自建词书"} · {book._count.members} 个词</p>
+                <h2 id={book.id}><Link href={`/books/${book.id}`}>{book.title}</Link></h2>
+                <p>
+                  {book.kind === "SYSTEM" ? "内置词书" : "自建词书"} · {book._count.members} 个词 ·{" "}
+                  {book.enabled.length ? "已启用" : "未启用"}
+                </p>
               </header>
               {book.members.length ? (
                 <dl>

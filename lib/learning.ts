@@ -25,7 +25,7 @@ async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now:
   const { learnCapacity, reviewCapacity } = await readStudyCapacities(tx);
   const words = kind === "REVIEW" ? await reviewCandidates(tx, now, reviewCapacity) : shuffle(await tx.word.findMany({
     where: {
-      memberships: { some: { book: { kind: "SYSTEM", enabled: { some: { userId: demoUserId } } } } },
+      memberships: { some: { book: { enabled: { some: { userId: demoUserId } } } } },
       progress: { none: { userId: demoUserId } },
     },
     select: { id: true },
