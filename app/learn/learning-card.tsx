@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AnswerInput, AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
+import { reviewEmptyMessage } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 
 const kindNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
@@ -35,7 +36,7 @@ async function request<T>(endpoint: string, input: AnswerInput | { action: "star
   return response.json();
 }
 
-export function LearningCard({ endpoint }: { endpoint: string }) {
+export function LearningCard({ endpoint, review = false }: { endpoint: string; review?: boolean }) {
   const [state, setState] = useState<LearningState | null>(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AnswerResult | null>(null);
@@ -66,8 +67,8 @@ export function LearningCard({ endpoint }: { endpoint: string }) {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     if (result) feedback.current?.focus();
-    else if (testing) heading.current?.focus();
-  }, [result, testing]);
+    else if (testing || review) heading.current?.focus();
+  }, [result, testing, review, state?.card?.questionId]);
 
   async function submit(card: StudyCard, answer: string) {
     if (busy.current) return;
@@ -88,11 +89,11 @@ export function LearningCard({ endpoint }: { endpoint: string }) {
 
   const card = state?.card;
   return (
-    <section className="study-sheet book-card" aria-label="新词学习">
+    <section className="study-sheet book-card" aria-label={review ? "到期复习" : "新词学习"}>
       {state && (
         <p className="study-progress">
           {state.total > 0 && <span>本组已完成 {result?.completed ?? state.completed}/{state.total}</span>}
-          <span>今日已学 <strong>{result?.todayLearned ?? state.todayLearned}</strong> 个词</span>
+          {!review && <span>今日已学 <strong>{result?.todayLearned ?? state.todayLearned}</strong> 个词</span>}
         </p>
       )}
       {error && (
@@ -104,8 +105,8 @@ export function LearningCard({ endpoint }: { endpoint: string }) {
       {!state && pending && <p role="status">正在载入词卡…</p>}
       {state && !card && (
         <div className="study-step">
-          <h2>暂无待学新词</h2>
-          <Link href={routes.books}>查看词书</Link>
+          <h2>{review ? reviewEmptyMessage(state.reviewComplete === true) : "暂无待学新词"}</h2>
+          {review ? <Link href={routes.learn}>学新词</Link> : <Link href={routes.books}>查看词书</Link>}
         </div>
       )}
       {card && result && (
@@ -113,19 +114,20 @@ export function LearningCard({ endpoint }: { endpoint: string }) {
           <div className="notice" role="status" tabIndex={-1} ref={feedback}>
             <h2>{result.correct ? "回答正确" : "回答错误"}</h2>
             <p><span lang="en">{card.spelling}</span> · {result.meaning}</p>
-            {result.correct
-              ? <p>下次复习：<time dateTime={result.dueOn ?? undefined}>{result.dueOn}</time></p>
-              : <p>本组稍后会再次测试这个词。</p>}
+            {result.correct ? (
+              result.dueOn ? <p>下次复习：<time dateTime={result.dueOn}>{result.dueOn}</time></p>
+                : <p>已完成复习计划。</p>
+            ) : <p>本组稍后会再次测试这个词。</p>}
           </div>
           <div className="study-actions">
             <button className="button" type="button" disabled={pending} onClick={load}>
-              {result.finished ? "继续学习" : "继续本组"}
+              {result.finished ? (review ? "继续复习" : "继续学习") : "继续本组"}
             </button>
             <Link href={routes.home} prefetch={false}>返回首页</Link>
           </div>
         </div>
       )}
-      {card && !result && (testing ? (
+      {card && !result && ((testing || review) ? (
         <div className="study-step">
           <h2 ref={heading} tabIndex={-1} className="study-spelling" lang="en">{card.spelling}</h2>
           <p id="study-prompt">选择正确的释义</p>

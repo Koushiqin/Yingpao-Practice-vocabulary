@@ -1,9 +1,10 @@
-import { randomInt } from "node:crypto";
-import type { Prisma, StudySubmission } from "@prisma/client";
+import type { Prisma, StudyKind, StudySubmission } from "@prisma/client";
 import { db } from "./db";
 import { demoUserId } from "./demo-account";
 import type { AnswerInput, AnswerResult, LearningState } from "./learning-contract";
 import { learningDay } from "./learning-day";
+import { countReviewedToday, reviewCandidates, reviewProgress } from "./review";
+import { shuffle } from "./shuffle";
 
 const groupSize = 20;
 const dayInMs = 86_400_000;
@@ -33,30 +34,22 @@ export async function countLearnedToday(tx: Prisma.TransactionClient = db, now =
   return recent.filter(({ firstLearnedAt }) => learningDay(firstLearnedAt) === day).length;
 }
 
-function shuffle<T>(items: T[]) {
-  for (let index = items.length - 1; index > 0; index--) {
-    const other = randomInt(index + 1);
-    [items[index], items[other]] = [items[other], items[index]];
-  }
-  return items;
-}
-
-async function activeSession(tx: Prisma.TransactionClient) {
-  const active = await tx.studySession.findFirst({ where: { userId: demoUserId, kind: "LEARN", active: true } });
+async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now: Date) {
+  const active = await tx.studySession.findFirst({ where: { userId: demoUserId, kind, active: true } });
   if (active) return active;
 
-  const words = await tx.word.findMany({
+  const words = kind === "REVIEW" ? await reviewCandidates(tx, now) : shuffle(await tx.word.findMany({
     where: {
       memberships: { some: { book: { kind: "SYSTEM", enabled: { some: { userId: demoUserId } } } } },
       progress: { none: { userId: demoUserId } },
     },
     select: { id: true },
-  });
+  })).slice(0, groupSize);
   if (words.length === 0) return null;
 
-  const items = shuffle(words).slice(0, groupSize).map(({ id }, position) => ({ wordId: id, position }));
+  const items = words.map(({ id }, position) => ({ wordId: id, position }));
   return tx.studySession.create({
-    data: { userId: demoUserId, kind: "LEARN", items: { create: items } },
+    data: { userId: demoUserId, kind, items: { create: items } },
   });
 }
 
@@ -73,11 +66,15 @@ function readOptions(value: Prisma.JsonValue): string[] {
   throw new Error("Invalid stored learning question options");
 }
 
-export function startLearning(): Promise<LearningState> {
+export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState> {
   return inLearningTransaction(async (tx, now) => {
-    const session = await activeSession(tx);
+    const session = await activeSession(tx, kind, now);
     const todayLearned = await countLearnedToday(tx, now);
-    if (!session) return { sessionId: null, total: 0, completed: 0, todayLearned, card: null };
+    if (!session) {
+      const empty = { sessionId: null, total: 0, completed: 0, todayLearned, card: null };
+      if (kind === "LEARN") return empty;
+      return { ...empty, reviewComplete: (await countReviewedToday(tx, now)) > 0 };
+    }
 
     const item = await currentItem(tx, session.id);
     if (!item) throw new LearningError("学习组已结束，请重新开始。");
@@ -137,14 +134,14 @@ function toAnswerResult(submission: StudySubmission, meaning: string): AnswerRes
   };
 }
 
-export function submitLearningAnswer(input: AnswerInput): Promise<AnswerResult> {
+export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
   return inLearningTransaction(async (tx, now) => {
     const saved = await tx.studySubmission.findUnique({
       where: { userId_id: { userId: demoUserId, id: input.submissionId } },
-      include: { question: { select: { meaning: true } } },
+      include: { question: { select: { meaning: true, item: { select: { session: { select: { kind: true } } } } } } },
     });
     if (saved) {
-      if (saved.questionId !== input.questionId || saved.answer !== input.answer) {
+      if (saved.questionId !== input.questionId || saved.answer !== input.answer || saved.question.item.session.kind !== kind) {
         throw new LearningError("这次提交已保存，请刷新查看当前题目。");
       }
       return toAnswerResult(saved, saved.question.meaning);
@@ -158,7 +155,7 @@ export function submitLearningAnswer(input: AnswerInput): Promise<AnswerResult> 
       throw new LearningError("题目已失效，请刷新。");
     }
     const { item } = question;
-    if (item.session.userId !== demoUserId || item.session.kind !== "LEARN" || !item.session.active || item.completed) {
+    if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed) {
       throw new LearningError("题目已失效，请刷新。");
     }
     if (question.meaningVersion !== item.word.meaningVersion || question.meaning !== item.word.meaning) {
@@ -172,12 +169,16 @@ export function submitLearningAnswer(input: AnswerInput): Promise<AnswerResult> 
 
     const correct = question.meaning === input.answer;
     let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
-    if (correct) {
+    if (kind === "REVIEW") {
+      progress = await reviewProgress(tx, item.wordId, correct, now);
+    } else if (correct) {
       progress = await tx.wordProgress.upsert({
         where: { userId_wordId: { userId: demoUserId, wordId: item.wordId } },
         create: { userId: demoUserId, wordId: item.wordId, firstLearnedAt: now, dueOn: learningDay(now, 1) },
         update: {},
       });
+    }
+    if (correct) {
       await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
     } else {
       const tail = await tx.studyItem.aggregate({ where: { sessionId: item.sessionId }, _max: { position: true } });

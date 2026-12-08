@@ -14,7 +14,12 @@ export type LearningState = {
   completed: number;
   todayLearned: number;
   card: StudyCard | null;
+  reviewComplete?: boolean;
 };
+
+export function reviewEmptyMessage(complete: boolean) {
+  return complete ? "今日复习计划已完成" : "暂无待复习词";
+}
 
 export type AnswerInput = {
   action: "answer";

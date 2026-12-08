@@ -92,6 +92,7 @@ model WordProgress {
   firstLearnedAt DateTime
   dueOn          String?
   stage          Int      @default(0)
+  pendingRetest  Boolean  @default(false)
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   word           Word     @relation(fields: [wordId], references: [id], onDelete: Restrict)
 
