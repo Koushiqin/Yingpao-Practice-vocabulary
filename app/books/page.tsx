@@ -13,6 +13,7 @@ export default async function BooksPage() {
     <>
       <header className="page-heading">
         <h1>词书</h1>
+        <Link href="/books/import">批量导入词条</Link>
       </header>
       <BookForm action="create" endpoint={(process.env.VOCAB_BASE_PATH ?? "") + "/api/books"} />
       {books.length === 0 ? (

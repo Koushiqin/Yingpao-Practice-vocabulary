@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { customWordPrefix } from "./custom-word";
 import { demoUserId } from "./demo-account";
 import { shuffle } from "./shuffle";
 
@@ -7,7 +8,7 @@ function normalizedText(text: string) {
 }
 
 export async function questionOptions(tx: Prisma.TransactionClient, word: { id: string; spelling: string; meaning: string }) {
-  const source: Prisma.BookWhereInput = word.id.startsWith("custom-")
+  const source: Prisma.BookWhereInput = word.id.startsWith(customWordPrefix)
     ? { ownerId: demoUserId, kind: "CUSTOM", members: { some: { wordId: word.id } } }
     : { kind: "SYSTEM" };
   const candidates = await tx.word.findMany({

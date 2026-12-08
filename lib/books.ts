@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { customWordKey, customWordPrefix, newCustomWordId } from "./custom-word";
 import { demoUserId } from "./demo-account";
 import { db } from "./db";
 
@@ -85,20 +86,20 @@ export function addDemoBookWord(bookId: string, spelling: string, meaning: strin
     `;
     if (count === 0) return null;
 
-    const normalizedSpelling = spelling.toLowerCase();
+    const key = customWordKey(spelling, meaning);
     const candidates = await tx.word.findMany({
       where: {
-        id: { startsWith: "custom-" },
+        id: { startsWith: customWordPrefix },
         meaning,
         memberships: { some: { bookId } },
       },
       select: wordSummary,
     });
-    const duplicate = candidates.find((word) => word.spelling.toLowerCase() === normalizedSpelling);
+    const duplicate = candidates.find((word) => customWordKey(word.spelling, word.meaning) === key);
     if (duplicate) return { id: duplicate.id, added: false };
 
     const word = await tx.word.create({
-      data: { id: "custom-" + randomUUID(), spelling, meaning, memberships: { create: { bookId } } },
+      data: { id: newCustomWordId(), spelling, meaning, memberships: { create: { bookId } } },
       select: { id: true },
     });
     return { ...word, added: true };
