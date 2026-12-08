@@ -115,6 +115,21 @@ button.button { border: 0; }
   text-underline-offset: 0.2em;
 }
 .study-meaning { font-size: 1.25rem; }
+.learned-sheet { margin-bottom: 3rem; }
+.learned-filters { align-items: end; }
+.learned-filters label { display: grid; gap: 0.25rem; min-width: 0; }
+.learned-filters select {
+  max-width: 100%;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+.learned-filters select:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
+.learned-sheet small { display: block; }
+.learned-sheet .notice, .learned-pagination { margin-top: 1rem; }
 .study-annotations div { grid-template-columns: 1fr 1.5fr; }
 .study-options {
   width: 100%;

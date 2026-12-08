@@ -25,6 +25,7 @@ export default async function HomePage() {
         <Link className={pending > 0 ? undefined : "button"} href={routes.learn}>学新词</Link>
         {pending === 0 && <Link href={routes.review}>到期复习</Link>}
         <Link href={routes.books}>查看词书</Link>
+        <Link href={routes.learned}>全部已学</Link>
       </div>
     </section>
   );
