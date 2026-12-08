@@ -23,3 +23,10 @@ test("首页链接到显示已初始化词条的词书列表", async () => {
   assert.ok(stylesheet?.startsWith(basePath + "/_next/"));
   assert.match(await page(stylesheet), /--color-primary/);
 });
+
+test("首页可进入学新词", async () => {
+  const home = await page(basePath + "/");
+  assert.ok(home.includes('href="' + basePath + '/learn"'));
+  assert.match(home, /今日已学/);
+  assert.match(await page(basePath + "/learn"), /<h1[^>]*>学新词<\/h1>/);
+});

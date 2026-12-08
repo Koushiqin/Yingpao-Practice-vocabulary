@@ -1,6 +1,6 @@
 # 背单词 Demo
 
-本地 Demo 使用 Next.js App Router、TypeScript、Prisma 和 SQLite。首页可进入词书列表，查看 SAT、雅思、托福和演示账号的自建词书及样例词条。
+本地 Demo 使用 Next.js App Router、TypeScript、Prisma 和 SQLite。首页可进入词书列表，查看 SAT、雅思、托福和演示账号的自建词书及样例词条，也可以从已启用的内置词书学新词。
 
 ## 本地启动
 
@@ -24,7 +24,7 @@ Windows PowerShell 可用 `Copy-Item .env.example .env`。如果 PowerShell 阻�
 | --- | --- |
 | 首页 | `/` |
 | 词书 | `/books` |
-| 学习（后续票） | `/learn` |
+| 学习 | `/learn` |
 | 复习（后续票） | `/review` |
 | 已学列表（后续票） | `/learned` |
 
@@ -34,6 +34,7 @@ Windows PowerShell 可用 `Copy-Item .env.example .env`。如果 PowerShell 阻�
 
 - `npm run typecheck` 检查路由类型和 TypeScript。
 - `npm run build` 验证生产构建。
-- 开发服务器运行时，在另一个终端执行 `npm test`，验证首页、词书及样式资源。默认检查 `http://127.0.0.1:3000`。使用路径前缀或其他端口时，在测试终端也设置对应的 `VOCAB_BASE_PATH` 和 `TEST_ORIGIN`。
+- `npm run test:learning` 使用临时 SQLite 数据库验证首次通过、重复提交和答错重测，无需手动启动应用。
+- 开发服务器运行时，在另一个终端执行 `npm test`，运行学习集成测试并验证首页、词书和学习入口。默认检查 `http://127.0.0.1:3000`。使用路径前缀或其他端口时，在测试终端也设置对应的 `VOCAB_BASE_PATH` 和 `TEST_ORIGIN`。
 
 样例清单见 [prisma/samples.ts](prisma/samples.ts)。词书归类和中文释义为项目演示自编内容。`predict` 的词根词缀标注参考 [American Heritage Dictionary](https://ahdictionary.com/word/search.html?id=P5560100)。

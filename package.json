@@ -15,7 +15,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed": "node --env-file-if-exists=.env --import tsx prisma/seed.ts",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --import tsx --test tests/*.test.mjs",
+    "test:learning": "node --import tsx --test tests/first-word.test.mjs"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

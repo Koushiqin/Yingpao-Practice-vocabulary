@@ -19,33 +19,37 @@ enum AnnotationKind {
 }
 
 model User {
-  id          String         @id
+  id          String            @id
   displayName String
   books       Book[]
   enabled     EnabledBook[]
   progress    WordProgress[]
+  sessions    StudySession[]
+  submissions StudySubmission[]
 }
 
 model Book {
-  id       String        @id
-  title    String
-  kind     BookKind
-  ownerId  String?
-  owner    User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  members  BookWord[]
-  enabled  EnabledBook[]
+  id      String        @id
+  title   String
+  kind    BookKind
+  ownerId String?
+  owner   User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  members BookWord[]
+  enabled EnabledBook[]
 
   @@index([ownerId])
 }
 
 model Word {
-  id          String           @id
-  spelling    String
-  meaning     String
-  source      String?
-  memberships BookWord[]
-  annotations WordAnnotation[]
-  progress    WordProgress[]
+  id             String           @id
+  spelling       String
+  meaning        String
+  source         String?
+  memberships    BookWord[]
+  annotations    WordAnnotation[]
+  progress       WordProgress[]
+  meaningVersion Int              @default(1)
+  studyItems     StudyItem[]
 
   @@index([spelling])
 }
@@ -63,10 +67,10 @@ model WordAnnotation {
 }
 
 model BookWord {
-  bookId  String
-  wordId  String
-  book    Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
-  word    Word   @relation(fields: [wordId], references: [id], onDelete: Cascade)
+  bookId String
+  wordId String
+  book   Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  word   Word   @relation(fields: [wordId], references: [id], onDelete: Cascade)
 
   @@id([bookId, wordId])
   @@index([wordId])
@@ -93,5 +97,68 @@ model WordProgress {
 
   @@id([userId, wordId])
   @@index([userId, dueOn])
+  @@index([userId, firstLearnedAt])
   @@index([wordId])
+}
+
+enum StudyKind {
+  LEARN
+  REVIEW
+}
+
+model StudySession {
+  id     String      @id @default(uuid())
+  userId String
+  kind   StudyKind
+  active Boolean?    @default(true)
+  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items  StudyItem[]
+
+  @@unique([userId, kind, active])
+}
+
+model StudyItem {
+  id        String          @id @default(uuid())
+  sessionId String
+  wordId    String
+  position  Int
+  completed Boolean         @default(false)
+  session   StudySession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  word      Word            @relation(fields: [wordId], references: [id], onDelete: Restrict)
+  questions StudyQuestion[]
+
+  @@unique([sessionId, wordId])
+  @@index([sessionId, completed, position])
+  @@index([wordId])
+}
+
+model StudyQuestion {
+  id             String           @id @default(uuid())
+  itemId         String
+  submissionId   String           @unique @default(uuid())
+  options        Json
+  meaning        String
+  meaningVersion Int
+  item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  submission     StudySubmission?
+
+  @@index([itemId])
+}
+
+model StudySubmission {
+  userId         String
+  id             String
+  questionId     String        @unique
+  answer         String
+  answeredAt     DateTime
+  correct        Boolean
+  firstLearnedAt DateTime?
+  dueOn          String?
+  todayLearned   Int
+  completed      Int
+  finished       Boolean
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  question       StudyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, id])
 }

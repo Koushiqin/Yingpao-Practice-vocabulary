@@ -1,0 +1,161 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AnswerInput, AnswerResult, LearningState, StudyCard } from "../../lib/learning-contract";
+import { routes } from "../../lib/routes";
+
+const kindNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
+
+function Spelling({ spelling, annotations }: Pick<StudyCard, "spelling" | "annotations">) {
+  let end = 0;
+  const fragments = annotations.map((annotation) => {
+    const prefix = spelling.slice(end, annotation.start);
+    end = annotation.end;
+    return (
+      <span key={annotation.start}>
+        {prefix}
+        <mark>{spelling.slice(annotation.start, annotation.end)}</mark>
+      </span>
+    );
+  });
+  return <h2 className="study-spelling" lang="en">{fragments}{spelling.slice(end)}</h2>;
+}
+
+async function request<T>(endpoint: string, input: AnswerInput | { action: "start" }): Promise<T> {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.message ?? "学习请求失败，请重试。");
+  }
+  return response.json();
+}
+
+export function LearningCard({ endpoint }: { endpoint: string }) {
+  const [state, setState] = useState<LearningState | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<AnswerResult | null>(null);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(true);
+  const busy = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const data = await request<LearningState>(endpoint, { action: "start" });
+      setState(data);
+      setTesting(false);
+      setResult(null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "载入失败，请重试。");
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }, [endpoint]);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (result) feedback.current?.focus();
+    else if (testing) heading.current?.focus();
+  }, [result, testing]);
+
+  async function submit(card: StudyCard, answer: string) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      setResult(await request<AnswerResult>(endpoint, {
+        action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer,
+      }));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "提交失败，请重试。");
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  const card = state?.card;
+  return (
+    <section className="study-sheet book-card" aria-label="新词学习">
+      {state && (
+        <p className="study-progress">
+          {state.total > 0 && <span>本组已完成 {result?.completed ?? state.completed}/{state.total}</span>}
+          <span>今日已学 <strong>{result?.todayLearned ?? state.todayLearned}</strong> 个词</span>
+        </p>
+      )}
+      {error && (
+        <div className="notice" role="alert">
+          <p>{error}</p>
+          <button className="study-option" type="button" disabled={pending} onClick={load}>重新载入题目</button>
+        </div>
+      )}
+      {!state && pending && <p role="status">正在载入词卡…</p>}
+      {state && !card && (
+        <div className="study-step">
+          <h2>暂无待学新词</h2>
+          <Link href={routes.books}>查看词书</Link>
+        </div>
+      )}
+      {card && result && (
+        <div className="study-step">
+          <div className="notice" role="status" tabIndex={-1} ref={feedback}>
+            <h2>{result.correct ? "回答正确" : "回答错误"}</h2>
+            <p><span lang="en">{card.spelling}</span> · {result.meaning}</p>
+            {result.correct
+              ? <p>下次复习：<time dateTime={result.dueOn ?? undefined}>{result.dueOn}</time></p>
+              : <p>本组稍后会再次测试这个词。</p>}
+          </div>
+          <div className="study-actions">
+            <button className="button" type="button" disabled={pending} onClick={load}>
+              {result.finished ? "继续学习" : "继续本组"}
+            </button>
+            <Link href={routes.home} prefetch={false}>返回首页</Link>
+          </div>
+        </div>
+      )}
+      {card && !result && (testing ? (
+        <div className="study-step">
+          <h2 ref={heading} tabIndex={-1} className="study-spelling" lang="en">{card.spelling}</h2>
+          <p id="study-prompt">选择正确的释义</p>
+          <ul className="study-options" aria-labelledby="study-prompt">
+            {card.options.map((option) => (
+              <li key={option}>
+                <button className="study-option" type="button" disabled={pending} onClick={() => submit(card, option)}>
+                  {option}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div className="study-step">
+          <Spelling spelling={card.spelling} annotations={card.annotations} />
+          <p className="study-meaning">{card.meaning}</p>
+          {card.annotations.length > 0 && (
+            <dl className="study-annotations">
+              {card.annotations.map(({ start, end, kind, explanation }) => (
+                <div key={start}>
+                  <dt><span lang="en">{card.spelling.slice(start, end)}</span> · {kindNames[kind]}</dt>
+                  <dd>{explanation}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          <button className="button" type="button" disabled={pending} onClick={() => setTesting(true)}>开始测试</button>
+        </div>
+      ))}
+    </section>
+  );
+}
