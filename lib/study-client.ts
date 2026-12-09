@@ -6,7 +6,8 @@ type StudyRequest =
   | RevealInput
   | { action: "start" }
   | { action: "end"; kind: StudyKind; sessionId: string }
-  | { action: "capacity"; kind: StudyKind; capacity: number };
+  | { action: "capacity"; kind: StudyKind; capacity: number }
+  | { action: "daily-goal"; goal: number };
 
 export async function postStudy<T>(endpoint: string, input: StudyRequest): Promise<T> {
   const response = await fetch(endpoint, {

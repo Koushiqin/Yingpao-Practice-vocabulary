@@ -1,12 +1,16 @@
 import type { Metadata } from "next";
 import { readStudyCapacities } from "../../lib/sessions";
+import { readDailyGoal } from "../../lib/statistics";
 import { CapacityForm } from "./capacity-form";
+import { DailyGoalForm } from "./daily-goal-form";
 
 export const metadata: Metadata = { title: "学习设置" };
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const { learnCapacity, reviewCapacity } = await readStudyCapacities();
+  const [{ learnCapacity, reviewCapacity }, dailyGoal] = await Promise.all([
+    readStudyCapacities(), readDailyGoal(),
+  ]);
   const endpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/sessions";
   return (
     <>
@@ -16,6 +20,10 @@ export default async function SettingsPage() {
         <p id="capacity-help">输入 1–100 的整数。设置从对应类型的下一组生效。</p>
         <CapacityForm endpoint={endpoint} kind="LEARN" initialCapacity={learnCapacity} />
         <CapacityForm endpoint={endpoint} kind="REVIEW" initialCapacity={reviewCapacity} />
+      </section>
+      <section className="book-card study-sheet" aria-labelledby="daily-goal-title">
+        <h2 id="daily-goal-title">每日目标</h2>
+        <DailyGoalForm endpoint={endpoint} initialGoal={dailyGoal} />
       </section>
     </>
   );

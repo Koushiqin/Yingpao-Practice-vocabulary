@@ -41,3 +41,7 @@ export type AnswerResult = {
 export const studyCapacityRange = { min: 1, max: 100 } as const;
 
 export type StudyCapacities = { learnCapacity: number; reviewCapacity: number };
+
+export const maxDailyGoal = 2_147_483_647;
+
+export type DailyGoalSetting = { goal: number };

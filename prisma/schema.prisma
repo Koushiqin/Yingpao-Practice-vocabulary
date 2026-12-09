@@ -44,6 +44,7 @@ model StudySettings {
   userId         String @id
   learnCapacity  Int    @default(20)
   reviewCapacity Int    @default(30)
+  dailyGoal      Int?
   user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 

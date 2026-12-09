@@ -1,4 +1,5 @@
 import { endStudySession, LearningError, readStudyCapacities, setStudyCapacity } from "../../../lib/sessions";
+import { setDailyGoal } from "../../../lib/statistics";
 
 export async function GET() {
   return Response.json(await readStudyCapacities());
@@ -9,15 +10,17 @@ export async function POST(request: Request) {
     return Response.json({ message: "请发送 JSON 请求。" }, { status: 415 });
   }
   const payload: unknown = await request.json().catch(() => null);
-  if (
-    !payload || typeof payload !== "object" ||
-    !("kind" in payload) || (payload.kind !== "LEARN" && payload.kind !== "REVIEW") ||
-    !("action" in payload)
-  ) {
+  if (!payload || typeof payload !== "object" || !("action" in payload)) {
     return Response.json({ message: "请求无效。" }, { status: 400 });
   }
 
   try {
+    if (payload.action === "daily-goal") {
+      return Response.json(await setDailyGoal("goal" in payload ? payload.goal : undefined));
+    }
+    if (!("kind" in payload) || (payload.kind !== "LEARN" && payload.kind !== "REVIEW")) {
+      return Response.json({ message: "请求无效。" }, { status: 400 });
+    }
     if (payload.action === "end" && "sessionId" in payload && typeof payload.sessionId === "string" && payload.sessionId) {
       return Response.json(await endStudySession(payload.kind, payload.sessionId));
     }
