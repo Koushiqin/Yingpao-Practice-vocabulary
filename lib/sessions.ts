@@ -12,6 +12,8 @@ export class LearningError extends Error {
   }
 }
 
+export const refreshLearningMessage = "请刷新后继续学习。";
+
 export function inStudyTransaction<T>(work: (tx: Prisma.TransactionClient, now: Date) => Promise<T>) {
   return db.$transaction(async (tx) => {
     // Take SQLite's write lock before reading group or submission state so
@@ -24,6 +26,13 @@ export function inStudyTransaction<T>(work: (tx: Prisma.TransactionClient, now: 
 
 export function endStudySession(kind: StudyKind, sessionId: string) {
   return inStudyTransaction(async (tx) => {
+    if (kind === "LEARN") {
+      const round = await tx.learnRound.findFirst({
+        where: { sessionId, session: { kind, userId: demoUserId } },
+        select: { sessionId: true },
+      });
+      if (round) throw new LearningError(refreshLearningMessage);
+    }
     // The next draw uses saved word progress and the currently enabled sources.
     const result = await tx.studySession.updateMany({
       where: { id: sessionId, userId: demoUserId, kind },

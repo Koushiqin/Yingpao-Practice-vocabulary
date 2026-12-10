@@ -1,3 +1,5 @@
+export const systemBooks = [["sat", "SAT"], ["ielts", "雅思"], ["toefl", "托福"]] as const;
+
 export const samples = [
   { spelling: "predict", meaning: "预测", books: ["sat", "toefl", "demo-custom"] },
   { spelling: "evidence", meaning: "证据", books: ["sat", "ielts"] },

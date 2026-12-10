@@ -3,10 +3,10 @@ import { db } from "./db";
 import { demoUserId } from "./demo-account";
 import type { AnswerInput, AnswerResult, LearningState, QuestionRef, StudyCard } from "./learning-contract";
 import { learningDay } from "./learning-day";
-import { questionOptions, readOptions } from "./questions";
+import { primaryMeaning, questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { countReviewedToday, reviewCandidates, reviewProgress } from "./review";
-import { inStudyTransaction, LearningError, readStudyCapacities } from "./sessions";
-import { shuffle } from "./shuffle";
+import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
+import { isCorrectStudyAnswer, sampleNewWords } from "./study-rules";
 
 const dayInMs = 86_400_000;
 
@@ -19,18 +19,28 @@ export async function countLearnedToday(tx: Prisma.TransactionClient = db, now =
   return recent.filter(({ firstLearnedAt }) => learningDay(firstLearnedAt) === day).length;
 }
 
-async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now: Date) {
-  const active = await tx.studySession.findFirst({ where: { userId: demoUserId, kind, active: true } });
-  if (active) return active;
-
-  const { learnCapacity, reviewCapacity } = await readStudyCapacities(tx);
-  const words = kind === "REVIEW" ? await reviewCandidates(tx, now, reviewCapacity) : shuffle(await tx.word.findMany({
+export async function newWordCandidates(tx: Prisma.TransactionClient, learnCapacity: number) {
+  return sampleNewWords(await tx.word.findMany({
     where: {
       memberships: { some: { book: { enabled: { some: { userId: demoUserId } } } } },
       progress: { none: { userId: demoUserId } },
     },
     select: { id: true },
-  })).slice(0, learnCapacity);
+  }), learnCapacity);
+}
+
+async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now: Date, expectedSessionId?: string) {
+  const active = await tx.studySession.findFirst({
+    where: { userId: demoUserId, kind, active: true },
+    include: { roundState: { select: { sessionId: true } } },
+  });
+  if (active?.roundState || (expectedSessionId !== undefined && active?.id !== expectedSessionId)) {
+    throw new LearningError(refreshLearningMessage);
+  }
+  if (active) return active;
+
+  const { learnCapacity, reviewCapacity } = await readStudyCapacities(tx);
+  const words = kind === "REVIEW" ? await reviewCandidates(tx, now, reviewCapacity) : await newWordCandidates(tx, learnCapacity);
   if (words.length === 0) return null;
 
   const items = words.map(({ id }, position) => ({ wordId: id, position }));
@@ -47,9 +57,9 @@ function currentItem(tx: Prisma.TransactionClient, sessionId: string) {
   });
 }
 
-export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState> {
+export function startLearning(kind: StudyKind = "LEARN", expectedSessionId?: string): Promise<LearningState> {
   return inStudyTransaction(async (tx, now) => {
-    const session = await activeSession(tx, kind, now);
+    const session = await activeSession(tx, kind, now, expectedSessionId);
     const todayLearned = await countLearnedToday(tx, now);
     if (!session) {
       const empty = { sessionId: null, total: 0, completed: 0, todayLearned, card: null };
@@ -68,8 +78,7 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
         data: {
           itemId: item.id,
           options: await questionOptions(tx, word),
-          meaning: word.meaning,
-          meaningVersion: word.meaningVersion,
+          ...questionContent(word),
         },
       });
     }
@@ -78,6 +87,8 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
     const base = {
       wordId: word.id,
       spelling: word.spelling,
+      ...(word.phoneticUk ? { phoneticUk: word.phoneticUk } : {}),
+      ...(word.phoneticUs ? { phoneticUs: word.phoneticUs } : {}),
       annotations: word.annotations.map(({ start, end, kind, explanation }) => ({ start, end, kind, explanation })),
       questionId: question.id,
       submissionId: question.submissionId,
@@ -85,7 +96,7 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
     const options = readOptions(question.options);
     const card: StudyCard = options.length
       ? { ...base, mode: "choice", meaning: question.meaning, options }
-      : { ...base, mode: "self-assessment", meaning: question.revealedAt ? question.meaning : null, options: [] };
+      : { ...base, mode: "self-assessment", ...(question.revealedAt ? revealedAnswer(question) : { meaning: null }), options: [] };
     return {
       sessionId: session.id,
       total,
@@ -96,10 +107,10 @@ export function startLearning(kind: StudyKind = "LEARN"): Promise<LearningState>
   });
 }
 
-function toAnswerResult(submission: StudySubmission, meaning: string): AnswerResult {
+function toAnswerResult(submission: StudySubmission, question: Parameters<typeof revealedAnswer>[0]): AnswerResult {
   return {
     correct: submission.correct,
-    meaning,
+    ...revealedAnswer(question),
     firstLearnedAt: submission.firstLearnedAt?.toISOString() ?? null,
     dueOn: submission.dueOn,
     todayLearned: submission.todayLearned,
@@ -111,8 +122,12 @@ function toAnswerResult(submission: StudySubmission, meaning: string): AnswerRes
 async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef, kind: StudyKind) {
   const question = await tx.studyQuestion.findUnique({
     where: { id: input.questionId },
-    include: { item: { include: { session: true, word: true } }, submission: { select: { id: true } } },
+    include: { item: { include: { session: { include: { roundState: true } }, word: true } },
+      submission: { select: { id: true } } },
   });
+  if (question?.item.session.userId === demoUserId && question.item.session.roundState) {
+    throw new LearningError(refreshLearningMessage);
+  }
   if (!question || question.submissionId !== input.submissionId || question.submission) {
     throw new LearningError("题目已失效，请刷新。");
   }
@@ -120,7 +135,8 @@ async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef,
   if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed || item.skipped) {
     throw new LearningError("题目已失效，请刷新。");
   }
-  if (question.meaningVersion !== item.word.meaningVersion || question.meaning !== item.word.meaning) {
+  if (question.meaningVersion !== item.word.meaningVersion
+    || question.meaning !== (question.explanation === null ? item.word.meaning : primaryMeaning(item.word))) {
     throw new LearningError("词义已更新，请重新作答。");
   }
   const pending = await currentItem(tx, item.sessionId);
@@ -135,7 +151,24 @@ export function revealLearningAnswer(input: QuestionRef, kind: StudyKind) {
     if (!question.revealedAt) {
       await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
     }
-    return { meaning: question.meaning };
+    return revealedAnswer(question);
+  });
+}
+
+export function validateStudyAnswer(input: AnswerInput, options: string[], revealedAt: Date | null) {
+  if (input.action === "self-assess") {
+    if (options.length > 0) throw new LearningError("这道题需要选择释义。", 400);
+    if (!revealedAt) throw new LearningError("请先揭晓释义。");
+  } else if (!options.includes(input.answer)) {
+    throw new LearningError("请选择题目中的释义。", 400);
+  }
+}
+
+export function recordNewWordPass(tx: Prisma.TransactionClient, wordId: string, now: Date) {
+  return tx.wordProgress.upsert({
+    where: { userId_wordId: { userId: demoUserId, wordId } },
+    create: { userId: demoUserId, wordId, firstLearnedAt: now, dueOn: learningDay(now, 1) },
+    update: {},
   });
 }
 
@@ -145,37 +178,32 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
     const saved = await tx.studySubmission.findUnique({
       where: { userId_id: { userId: demoUserId, id: input.submissionId } },
       include: { question: { select: {
-        meaning: true, options: true, item: { select: { session: { select: { kind: true } } } },
+        meaning: true, explanation: true, options: true, item: { select: { session: {
+          select: { kind: true, userId: true, roundState: { select: { sessionId: true } } },
+        } } },
       } } },
     });
     if (saved) {
+      const { session } = saved.question.item;
+      if (session.userId === demoUserId && session.roundState) throw new LearningError(refreshLearningMessage);
       const sameMode = (readOptions(saved.question.options).length === 0) === (input.action === "self-assess");
-      if (!sameMode || saved.questionId !== input.questionId || saved.answer !== answer || saved.question.item.session.kind !== kind) {
+      if (!sameMode || saved.questionId !== input.questionId || saved.answer !== answer
+        || session.kind !== kind || session.userId !== demoUserId) {
         throw new LearningError("这次提交已保存，请刷新查看当前题目。");
       }
-      return toAnswerResult(saved, saved.question.meaning);
+      return toAnswerResult(saved, saved.question);
     }
 
     const question = await pendingQuestion(tx, input, kind);
     const { item } = question;
-    const options = readOptions(question.options);
-    if (input.action === "self-assess") {
-      if (options.length > 0) throw new LearningError("这道题需要选择释义。", 400);
-      if (!question.revealedAt) throw new LearningError("请先揭晓释义。");
-    } else if (!options.includes(answer)) {
-      throw new LearningError("请选择题目中的释义。", 400);
-    }
+    validateStudyAnswer(input, readOptions(question.options), question.revealedAt);
 
-    const correct = input.action === "self-assess" ? input.passed : question.meaning === answer;
+    const correct = isCorrectStudyAnswer(input, question.meaning);
     let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
     if (kind === "REVIEW") {
       progress = await reviewProgress(tx, item.wordId, correct, now);
     } else if (correct) {
-      progress = await tx.wordProgress.upsert({
-        where: { userId_wordId: { userId: demoUserId, wordId: item.wordId } },
-        create: { userId: demoUserId, wordId: item.wordId, firstLearnedAt: now, dueOn: learningDay(now, 1) },
-        update: {},
-      });
+      progress = await recordNewWordPass(tx, item.wordId, now);
     }
     if (correct) {
       await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
@@ -206,6 +234,6 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
         finished,
       },
     });
-    return toAnswerResult(submission, question.meaning);
+    return toAnswerResult(submission, question);
   });
 }

@@ -1,0 +1,55 @@
+"use client";
+
+import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+
+type Blocker = "draft" | "pending";
+const DetailContext = createContext<((id: string, blocker?: Blocker) => void) | null>(null);
+
+export function useDetailWrite(draft = false) {
+  const [saving, setSaving] = useState(false);
+  const [pending, startTransition] = useTransition();
+  const register = useContext(DetailContext);
+  const id = useId();
+  useLayoutEffect(() => {
+    if (!register || (!saving && !draft)) return;
+    register(id, saving ? "pending" : "draft");
+    return () => register(id);
+  }, [register, id, saving, draft]);
+  function write(request: () => Promise<void>) {
+    setSaving(true);
+    startTransition(async () => {
+      try {
+        await request();
+      } finally {
+        setSaving(false);
+      }
+    });
+  }
+  return [saving || pending, write] as const;
+}
+
+export function BookDetailControls({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const blockers = useRef(new Map<string, Blocker>());
+  const [feedback, setFeedback] = useState("");
+  const register = useCallback((id: string, blocker?: Blocker) => {
+    if (blocker) blockers.current.set(id, blocker);
+    else blockers.current.delete(id);
+    setFeedback("");
+  }, []);
+  function leave() {
+    if (Array.from(blockers.current.values()).includes("pending")) {
+      setFeedback("正在保存，请稍候。");
+    } else if (blockers.current.size) {
+      setFeedback("请先处理尚未提交的录入或编辑。");
+    } else {
+      router.push("/books");
+    }
+  }
+  return <DetailContext.Provider value={register}>
+    <button type="button" className="button" onClick={leave}>保存并返回</button>
+    {feedback && <p role="status">{feedback}</p>}
+    {children}
+  </DetailContext.Provider>;
+}

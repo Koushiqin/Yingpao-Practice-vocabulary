@@ -94,9 +94,14 @@ test("演示账号搜索并复用系统词条", async (t) => {
     }
     const start = { action: "start" };
     const toggle = (bookId, enabled) => request(books, { action: "set-enabled", bookId, enabled });
-    const answer = ({ card }) => request(learn, {
-      action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer: card.meaning,
-    });
+    async function answer(card) {
+      const identity = { questionId: card.questionId, submissionId: card.submissionId };
+      if (card.mode === "self-assessment") {
+        await request(learn, { action: "reveal", ...identity });
+        return request(learn, { action: "self-assess", ...identity, passed: true });
+      }
+      return request(learn, { action: "answer", ...identity, answer: card.meaning });
+    }
     const { id: otherBook } = await request(books, { action: "create", title: "共享进度" }, 201);
     await request(words, { bookId: otherBook, wordId: "system-predict" }, 201);
     await toggle(otherBook, true);
@@ -114,7 +119,7 @@ test("演示账号搜索并复用系统词条", async (t) => {
         assert.equal(card.meaning, "预测");
         assert.deepEqual(card.annotations.map(({ kind }) => kind), ["PREFIX", "ROOT"]);
       }
-      const result = await answer(group);
+      const result = await answer(card);
       assert.equal(result.todayLearned, step + 1);
       if (!result.finished) group = await request(learn, start);
     }

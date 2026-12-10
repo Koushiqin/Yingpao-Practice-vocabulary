@@ -1,23 +1,38 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { listDemoBooks } from "../../lib/books";
-import { BookForm } from "./book-form";
+import { CreateBookDialog } from "./create-book-dialog";
+import styles from "./book-list.module.css";
 
 export const metadata: Metadata = { title: "词书" };
 export const dynamic = "force-dynamic";
 
-export default async function BooksPage() {
-  const books = await listDemoBooks();
+export default async function BooksPage({
+  searchParams,
+}: { searchParams: Promise<{ q?: string | string[] }> }) {
+  const { q } = await searchParams;
+  const query = (Array.isArray(q) ? q[0] : q)?.trim() ?? "";
+  const basePath = process.env.VOCAB_BASE_PATH ?? "";
+  const books = await listDemoBooks(query);
 
   return (
     <>
       <header className="page-heading">
         <h1>词书</h1>
-        <Link href="/books/import">批量导入词条</Link>
       </header>
-      <BookForm action="create" endpoint={(process.env.VOCAB_BASE_PATH ?? "") + "/api/books"} />
+      <div className={`book-card ${styles.toolbar}`}>
+        <form role="search" method="get" action={basePath + "/books"} className="book-form-fields">
+          <label>
+            <input type="search" name="q" aria-label="搜索词书" placeholder="搜索词书" defaultValue={query} />
+          </label>
+          <button className="button" type="submit">搜索</button>
+        </form>
+        <CreateBookDialog endpoint={basePath + "/api/books"} />
+      </div>
       {books.length === 0 ? (
-        <p className="notice" role="status">暂无词书。请初始化演示数据后刷新。</p>
+        <p className="notice" role="status">
+          {query ? "没有找到匹配的词书。" : "暂无词书。请初始化演示数据后刷新。"}
+        </p>
       ) : (
         <div className="book-grid">
           {books.map((book) => (

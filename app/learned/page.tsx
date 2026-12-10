@@ -19,7 +19,7 @@ export default async function LearnedPage({ searchParams }: Props) {
   const query = learnedQuery(params);
   const wordsEndpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/words";
   const [{ items, page, hasNextPage }, books] = await Promise.all([
-    listLearnedWords(query),
+    listLearnedWords(query, true),
     listLearnedBookFilters(),
   ]);
   const selectedBookExists = books.some(({ id }) => id === query.bookId);
@@ -55,7 +55,7 @@ export default async function LearnedPage({ searchParams }: Props) {
         </form>
         {items.length ? (
           <dl>
-            {items.map(({ wordId, spelling, meaning, firstLearnedAt }) => {
+            {items.map(({ wordId, spelling, meaning, meaningZh, meaningEn, firstLearnedAt }) => {
               const day = learningDay(firstLearnedAt);
               return (
                 <div key={wordId}>
@@ -63,7 +63,8 @@ export default async function LearnedPage({ searchParams }: Props) {
                   <dd>
                     {meaning}<small>首次完成 <time dateTime={day}>{day}</time></small>
                     {wordId.startsWith("custom-") && (
-                      <MeaningEditor endpoint={wordsEndpoint} wordId={wordId} spelling={spelling} meaning={meaning} />
+                      <MeaningEditor endpoint={wordsEndpoint} wordId={wordId} spelling={spelling}
+                        meaning={meaning} meaningZh={meaningZh} meaningEn={meaningEn} />
                     )}
                   </dd>
                 </div>

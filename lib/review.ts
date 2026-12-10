@@ -3,8 +3,7 @@ import { db } from "./db";
 import { demoUserId } from "./demo-account";
 import { learningDay } from "./learning-day";
 import { shuffle } from "./shuffle";
-
-const intervals = [1, 2, 4, 7, 15];
+import { nextPassedReview } from "./study-rules";
 
 function dueFilter(now: Date): Prisma.WordProgressWhereInput {
   return {
@@ -67,10 +66,8 @@ export async function reviewProgress(tx: Prisma.TransactionClient, wordId: strin
   }
 
   const progress = await tx.wordProgress.findUniqueOrThrow({ where });
-  const stage = progress.pendingRetest ? 0 : progress.stage + 1;
-  const interval = intervals[stage];
   return tx.wordProgress.update({
     where,
-    data: { stage, pendingRetest: false, dueOn: interval === undefined ? null : learningDay(now, interval) },
+    data: nextPassedReview(progress, now),
   });
 }

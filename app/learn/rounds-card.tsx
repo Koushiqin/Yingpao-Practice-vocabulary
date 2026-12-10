@@ -1,0 +1,203 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { LearnRoundAction, LearnRoundState, RoundStudyCard } from "../../lib/learn-rounds-contract";
+import type { RevealedAnswer } from "../../lib/learning-contract";
+import { routes } from "../../lib/routes";
+import { postStudy } from "../../lib/study-client";
+import { LearningCard } from "./learning-card";
+
+const annotationNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
+
+function Explanation({ meaning, explanation }: RevealedAnswer) {
+  return (
+    <>
+      {explanation?.meaningZh && <p>中文解释：{explanation.meaningZh}</p>}
+      {explanation?.meaningEn && <p>英文解释：<span lang="en">{explanation.meaningEn}</span></p>}
+      {!explanation?.meaningZh && !explanation?.meaningEn && <p>{meaning}</p>}
+      {!!explanation?.examples.length && (
+        <ol aria-label="例句">
+          {explanation.examples.map(({ sentence, translation }, index) => (
+            <li key={index}>
+              <p lang="en">{sentence}</p>
+              {translation && <p>{translation}</p>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+function StudyContent({ card }: { card: RoundStudyCard }) {
+  return (
+    <>
+      <div>
+        <h2 className="study-spelling" lang="en">{card.spelling}</h2>
+        {(card.phoneticUk || card.phoneticUs) && (
+          <p aria-label="音标">
+            {card.phoneticUk && <span>英式 {card.phoneticUk}</span>}
+            {card.phoneticUk && card.phoneticUs && " · "}
+            {card.phoneticUs && <span>美式 {card.phoneticUs}</span>}
+          </p>
+        )}
+      </div>
+      <Explanation {...card} />
+      {!!card.annotations.length && (
+        <section aria-label="词根词缀">
+          <h3>词根词缀</h3>
+          <dl className="study-annotations">
+            {card.annotations.map(({ start, end, kind, explanation }) => (
+              <div key={`${start}-${end}`}>
+                <dt>{annotationNames[kind]} <span lang="en">{card.spelling.slice(start, end)}</span></dt>
+                <dd>{explanation}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+    </>
+  );
+}
+
+export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; legacyEndpoint: string }) {
+  const router = useRouter();
+  const [state, setState] = useState<LearnRoundState>();
+  const [pending, setPending] = useState(true);
+  const [leaving, setLeaving] = useState(false);
+  const [error, setError] = useState("");
+  const inFlight = useRef<Promise<boolean> | null>(null);
+  const leavingPage = useRef(false);
+
+  const send = useCallback((input: LearnRoundAction) => {
+    if (inFlight.current || leavingPage.current) return;
+    setError("");
+    setPending(true);
+    inFlight.current = postStudy<LearnRoundState>(endpoint, input).then(data => {
+      setState(data);
+      return true;
+    }).catch(failure => {
+      setError(failure instanceof Error ? failure.message : "学习请求失败，请重试。");
+      return false;
+    }).finally(() => {
+      inFlight.current = null;
+      setPending(false);
+    });
+  }, [endpoint]);
+
+  useEffect(() => { send({ action: "resume" }); }, [send]);
+
+  async function saveAndReturn() {
+    if (leavingPage.current) return;
+    leavingPage.current = true;
+    setLeaving(true);
+    if (!inFlight.current || await inFlight.current) {
+      router.push(routes.home);
+    } else {
+      leavingPage.current = false;
+      setLeaving(false);
+    }
+  }
+
+  if (state?.phase === "legacy") {
+    return <LearningCard key={state.sessionId} endpoint={legacyEndpoint} legacy={{
+      sessionId: state.sessionId,
+      resumeRounds: () => {
+        setState(undefined);
+        send({ action: "resume" });
+      },
+    }} />;
+  }
+
+  const disabled = pending || leaving;
+  const active = state && state.phase !== "empty" ? state : null;
+  const cursor = active && { sessionId: active.sessionId, round: active.round, revision: active.revision };
+  const ref = state?.phase === "test" ? { questionId: state.card.questionId, submissionId: state.card.submissionId } : null;
+
+  return (
+    <section className="book-card study-sheet" aria-busy={pending} data-session-id={active?.sessionId}>
+      {active && (
+        <p className="study-progress">
+          <span>第 {active.round} 轮</span><span>本组已通过 {active.completed} / {active.total}</span>
+          <span>今日已学 {active.todayLearned}</span>
+        </p>
+      )}
+      <div className="study-step">
+        {!state && pending && <p role="status">正在载入学习进度…</p>}
+        {state?.phase === "empty" && <h2>暂无待学新词</h2>}
+        {state?.phase === "study" && cursor && (
+          <>
+            <p>学习 {state.position} / {state.roundTotal}</p>
+            <StudyContent card={state.card} />
+            <div className="study-actions">
+              <button type="button" disabled={disabled || !state.previousItemId}
+                onClick={() => state.previousItemId && send({ action: "visit", ...cursor, itemId: state.previousItemId })}>上一个</button>
+              <button type="button" disabled={disabled || !state.nextItemId}
+                onClick={() => state.nextItemId && send({ action: "visit", ...cursor, itemId: state.nextItemId })}>下一个</button>
+              <button type="button" className="button" disabled={disabled || !state.canStartTest}
+                onClick={() => send({ action: "start-test", ...cursor })}>开始测试</button>
+            </div>
+          </>
+        )}
+        {state?.phase === "test" && ref && (
+          <>
+            <p>测试 {state.position} / {state.roundTotal}</p>
+            <h2 className="study-spelling" lang="en">{state.card.spelling}</h2>
+            {state.card.mode === "choice" ? (
+              <div className="study-options" role="group" aria-label="选择释义">
+                {state.card.options.map(answer => (
+                  <button type="button" className="study-option" disabled={disabled} key={answer}
+                    onClick={() => send({ action: "answer", ...ref, answer })}>{answer}</button>
+                ))}
+              </div>
+            ) : state.card.meaning === undefined ? (
+              <button type="button" className="button" disabled={disabled}
+                onClick={() => send({ action: "reveal", ...ref })}>揭晓释义</button>
+            ) : (
+              <>
+                <Explanation meaning={state.card.meaning} explanation={state.card.explanation} />
+                <div className="study-actions">
+                  <button type="button" className="button" disabled={disabled}
+                    onClick={() => send({ action: "self-assess", ...ref, passed: true })}>想起来了</button>
+                  <button type="button" disabled={disabled}
+                    onClick={() => send({ action: "self-assess", ...ref, passed: false })}>没想起来</button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+        {state?.phase === "mistakes" && cursor && (
+          <>
+            <h2>错词汇总</h2>
+            {state.mistakes.map(({ wordId, spelling, ...explanation }) => (
+              <section key={wordId}>
+                <h3 lang="en">{spelling}</h3>
+                <Explanation {...explanation} />
+              </section>
+            ))}
+            <button type="button" className="button" disabled={disabled}
+              onClick={() => send({ action: "continue", ...cursor })}>继续学习</button>
+          </>
+        )}
+        {state?.phase === "complete" && cursor && (
+          <>
+            <h2>本组完成</h2>
+            <button type="button" className="button" disabled={disabled}
+              onClick={() => send({ action: "next-group", ...cursor })}>再学一组</button>
+          </>
+        )}
+        {error && (
+          <div className="notice">
+            <p role="alert">{error}</p>
+            <button type="button" disabled={disabled} onClick={() => send({ action: "resume" })}>重新读取进度</button>
+          </div>
+        )}
+        {active
+          ? <button type="button" disabled={leaving} onClick={() => void saveAndReturn()}>保存进度并返回</button>
+          : <Link href={routes.home}>返回首页</Link>}
+      </div>
+    </section>
+  );
+}

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { LearningCard } from "./learning-card";
+import { RoundsCard } from "./rounds-card";
 
 export const metadata: Metadata = { title: "学新词" };
 
@@ -10,7 +10,7 @@ export default function LearnPage() {
       <header className="page-heading">
         <h1>学新词</h1>
       </header>
-      <LearningCard endpoint={basePath + "/api/learn"} sessionsEndpoint={basePath + "/api/sessions"} />
+      <RoundsCard endpoint={basePath + "/api/learn/rounds"} legacyEndpoint={basePath + "/api/learn"} />
     </>
   );
 }

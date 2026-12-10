@@ -73,9 +73,10 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
   assert.equal((await request(review, start)).card, null);
 
   await t.test("答错保留原到期日，跨上海午夜通过后从次日重排", async () => {
+    const firstLearnedAt = new Date("2026-12-11T03:00:00Z");
     await db.wordProgress.updateMany({
       where: { wordId: "system-evidence" },
-      data: { dueOn: "2026-12-31", stage: 3 },
+      data: { firstLearnedAt, dueOn: "2026-12-31", stage: 3 },
     });
     clock("2027-01-01T15:59:00Z");
     const { card } = await request(review, start);
@@ -93,6 +94,8 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     assert.equal(missedAgain.dueOn, "2026-12-31");
     const { card: lastTry } = await request(review, start);
     const passed = await request(review, answer(lastTry));
+    assert.equal(passed.correct, true);
+    assert.equal(passed.firstLearnedAt, firstLearnedAt.toISOString());
     assert.equal(passed.dueOn, "2027-01-03");
     assert.match(renderToStaticMarkup(await HomePage()), /待复习 <strong>0<\/strong>/);
     assert.deepEqual(await request(review, wrong), missed);
@@ -153,8 +156,15 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     assert.equal(group.card.wordId, "system-contrast");
     const selected = [];
     for (let index = 0; index < 30; index++) {
-      selected.push(group.card.wordId);
-      await request(review, answer(group.card));
+      const { card } = group;
+      selected.push(card.wordId);
+      if (card.mode === "self-assessment") {
+        const identity = { questionId: card.questionId, submissionId: card.submissionId };
+        assert.equal((await request(review, { action: "reveal", ...identity })).meaning, "释义 " + card.wordId);
+        await request(review, { action: "self-assess", ...identity, passed: true });
+      } else {
+        await request(review, answer(card));
+      }
       if (index < 29) group = await request(review, start);
     }
     assert.deepEqual(selected.slice(1).sort(), ids.slice(1, 30));

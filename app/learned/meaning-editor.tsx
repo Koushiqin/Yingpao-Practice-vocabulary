@@ -1,9 +1,17 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useDetailWrite } from "../books/book-detail-controls";
+import { useState, type FormEvent } from "react";
 
-type Props = { endpoint: string; wordId: string; spelling: string; meaning: string };
+type Props = {
+  endpoint: string;
+  wordId: string;
+  spelling: string;
+  meaning: string;
+  meaningZh?: string | null;
+  meaningEn?: string | null;
+};
 
 export function MeaningEditor(props: Props) {
   const [editing, setEditing] = useState(false);
@@ -16,25 +24,27 @@ export function MeaningEditor(props: Props) {
   );
 }
 
-function MeaningForm({ endpoint, wordId, meaning, close }: Props & { close: () => void }) {
+function MeaningForm({ endpoint, wordId, meaning, meaningZh, meaningEn, close }: Props & { close: () => void }) {
   const router = useRouter();
   const [error, setError] = useState("");
-  const [pending, startTransition] = useTransition();
+  const [pending, write] = useDetailWrite(true);
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const nextMeaning = String(new FormData(event.currentTarget).get("meaning") ?? "").trim();
-    if (!nextMeaning) {
-      setError("请输入释义。");
+    const fields = new FormData(event.currentTarget);
+    const nextZh = String(fields.get("meaningZh") ?? "").trim();
+    const nextEn = String(fields.get("meaningEn") ?? "").trim();
+    if (!nextZh && !nextEn) {
+      setError("请填写中文解释或英文解释。");
       return;
     }
     setError("");
-    startTransition(async () => {
+    write(async () => {
       try {
         const response = await fetch(endpoint, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ wordId, meaning: nextMeaning }),
+          body: JSON.stringify({ wordId, meaningZh: nextZh, meaningEn: nextEn }),
         });
         if (!response.ok) {
           const result = await response.json().catch(() => null);
@@ -51,7 +61,9 @@ function MeaningForm({ endpoint, wordId, meaning, close }: Props & { close: () =
 
   return (
     <form className="maintenance-editor" onSubmit={save}>
-      <label>新释义<input name="meaning" defaultValue={meaning} required /></label>
+      {!meaningZh?.trim() && !meaningEn?.trim() && <p>原释义（待归类）：{meaning}</p>}
+      <label>中文解释<textarea name="meaningZh" defaultValue={meaningZh ?? ""} rows={2} readOnly={pending} /></label>
+      <label>英文解释<textarea name="meaningEn" defaultValue={meaningEn ?? ""} rows={2} lang="en" readOnly={pending} /></label>
       <span className="study-actions">
         <button className="button" type="submit" disabled={pending}>保存释义</button>
         <button type="button" className="maintenance-action" disabled={pending} onClick={close}>

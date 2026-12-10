@@ -1,7 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useDetailWrite } from "./book-detail-controls";
+import { useState, type FormEvent } from "react";
 import type { searchSystemWords } from "../../lib/words";
 
 type Results = Awaited<ReturnType<typeof searchSystemWords>> & { query: string };
@@ -12,21 +13,23 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
   const [addedIds, setAddedIds] = useState(() => new Set<string>());
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
+  const [adding, startAdding] = useDetailWrite();
 
-  function search(query: string, page: number) {
+  async function search(query: string, page: number) {
     setFeedback("");
     setError("");
-    startTransition(async () => {
-      try {
-        const params = new URLSearchParams({ q: query, page: String(page) });
-        const response = await fetch(endpoint + "?" + params);
-        if (!response.ok) throw new Error("搜索失败。");
-        setResults({ ...await response.json(), query });
-      } catch {
-        setError("搜索失败，请重试。");
-      }
-    });
+    setPending(true);
+    try {
+      const params = new URLSearchParams({ q: query, page: String(page) });
+      const response = await fetch(endpoint + "?" + params);
+      if (!response.ok) throw new Error("搜索失败。");
+      setResults({ ...await response.json(), query });
+    } catch {
+      setError("搜索失败，请重试。");
+    } finally {
+      setPending(false);
+    }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -42,7 +45,7 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
   function add(wordId: string, spelling: string) {
     setFeedback("");
     setError("");
-    startTransition(async () => {
+    startAdding(async () => {
       try {
         const response = await fetch(endpoint, {
           method: "POST",
@@ -84,7 +87,7 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
                     <button
                       className="button"
                       type="button"
-                      disabled={pending || addedIds.has(id)}
+                      disabled={pending || adding || addedIds.has(id)}
                       aria-label={addedIds.has(id) ? `已添加 ${spelling}` : `添加 ${spelling}`}
                       onClick={() => add(id, spelling)}
                     >

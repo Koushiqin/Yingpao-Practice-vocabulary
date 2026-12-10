@@ -18,11 +18,22 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   const data = await request.json().catch(() => null);
-  if (typeof data?.wordId !== "string" || !data.wordId || typeof data.meaning !== "string" || !data.meaning.trim()) {
+  if (typeof data?.wordId !== "string" || !data.wordId) {
+    return Response.json({ error: "请选择词条并输入释义。" }, { status: 400 });
+  }
+  const { meaning, meaningZh, meaningEn } = data;
+  const bilingual = meaningZh !== undefined || meaningEn !== undefined;
+  if (bilingual && (meaning !== undefined || typeof meaningZh !== "string" || typeof meaningEn !== "string"
+    || !(meaningZh.trim() || meaningEn.trim()))) {
+    return Response.json({ error: "请填写中文解释或英文解释。" }, { status: 400 });
+  }
+  if (!bilingual && (typeof meaning !== "string" || !meaning.trim())) {
     return Response.json({ error: "请选择词条并输入释义。" }, { status: 400 });
   }
   try {
-    return Response.json(await editCustomMeaning(data.wordId, data.meaning.trim()));
+    return Response.json(await editCustomMeaning(data.wordId, bilingual
+      ? { meaningZh: meaningZh.trim() || null, meaningEn: meaningEn.trim() || null }
+      : meaning.trim()));
   } catch (error) {
     if (error instanceof LearningError) return Response.json({ error: error.message }, { status: error.status });
     throw error;

@@ -85,7 +85,7 @@ a:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 4px; 
   border-radius: var(--radius-control);
   font: inherit;
 }
-.book-form-fields input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.book-form-fields input:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
 .book-form > p, .book-pagination { margin-top: 0.75rem; }
 .book-detail { margin-bottom: 3rem; }
 
@@ -126,7 +126,7 @@ button.button { border: 0; }
   background: transparent;
   text-decoration: underline;
 }
-.maintenance-editor input {
+.maintenance-editor textarea {
   width: 100%;
   min-width: 0;
   padding: 0.4rem 0.5rem;
@@ -136,7 +136,7 @@ button.button { border: 0; }
   background: var(--color-surface);
   font: inherit;
 }
-.maintenance-editor input:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
+.maintenance-editor textarea:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
 .learned-filters { align-items: end; }
 .learned-filters label { display: grid; gap: 0.25rem; min-width: 0; }
 .learned-filters select {

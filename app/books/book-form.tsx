@@ -1,19 +1,21 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition, type FormEvent } from "react";
+import { useDetailWrite } from "./book-detail-controls";
+import { useState, type FormEvent } from "react";
 
 type Props = { endpoint: string } & (
-  | { action: "create" }
+  | { action: "create"; onSubmittingChange?: (submitting: boolean) => void }
   | { action: "add-word"; bookId: string }
   | { action: "set-enabled"; bookId: string; enabled: boolean }
 );
 
 export function BookForm(props: Props) {
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
   const action = props.action;
+  const [dirty, setDirty] = useState(false);
+  const [pending, write] = useDetailWrite(dirty);
   const label = action === "create" ? "创建词书" : action === "add-word" ? "添加词条"
     : props.enabled ? "停用词书" : "启用词书";
 
@@ -22,11 +24,15 @@ export function BookForm(props: Props) {
     const form = event.currentTarget;
     const fields = new FormData(form);
     const body = action === "create" ? { action, title: fields.get("title") }
-      : action === "add-word" ? { action, bookId: props.bookId, spelling: fields.get("spelling"), meaning: fields.get("meaning") }
+      : action === "add-word" ? {
+        action, bookId: props.bookId, spelling: fields.get("spelling"),
+        meaningZh: fields.get("meaningZh"), meaningEn: fields.get("meaningEn"),
+      }
       : { action, bookId: props.bookId, enabled: !props.enabled };
 
     setFeedback(undefined);
-    startTransition(async () => {
+    if (action === "create") props.onSubmittingChange?.(true);
+    write(async () => {
       try {
         const response = await fetch(props.endpoint, {
           method: "POST",
@@ -40,27 +46,30 @@ export function BookForm(props: Props) {
           return;
         }
         if (action === "add-word") {
-          if (result.added) form.reset();
-          setFeedback({ error: false, text: result.added ? "词条已添加。" : "这本词书已有相同单词和释义。" });
+          form.reset();
+          setDirty(false);
+          setFeedback({ error: false, text: result.added ? "词条已添加。" : "这本词书已添加相同词条。" });
         }
         router.refresh();
       } catch (error) {
+        if (action === "create") props.onSubmittingChange?.(false);
         setFeedback({ error: true, text: error instanceof Error ? error.message : "操作失败，请重试。" });
       }
     });
   }
 
   return (
-    <form className="book-card book-form" onSubmit={submit} aria-label={label}>
+    <form className={action === "set-enabled" ? undefined : "book-card book-form"} onSubmit={submit} aria-label={label}
+      onChange={action === "add-word" ? event => setDirty(Array.from(new FormData(event.currentTarget).values()).some(Boolean)) : undefined}>
       <div className="book-form-fields">
         {action === "create" && <label>词书名称<input name="title" required /></label>}
         {action === "add-word" && (
           <>
-            <label>单词<input name="spelling" lang="en" required /></label>
-            <label>释义<input name="meaning" required /></label>
+            <label>单词<input name="spelling" lang="en" required readOnly={pending} /></label>
+            <label>中文解释<input name="meaningZh" readOnly={pending} /></label>
+            <label>英文解释<input name="meaningEn" lang="en" readOnly={pending} /></label>
           </>
         )}
-        {action === "set-enabled" && <p role="status">{props.enabled ? "已启用" : "未启用"}</p>}
         <button className="button" type="submit" disabled={pending}>{label}</button>
       </div>
       {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}

@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { demoUserId } from "../lib/demo-account";
-import { learningDay } from "../lib/learning-day";
-import { predictAnnotations, samples } from "./samples";
+import { defaultDemoBookId, restoreDemoDefaults } from "./demo-defaults";
+import { predictAnnotations, samples, systemBooks } from "./samples";
 
 const db = new PrismaClient();
 
@@ -10,30 +10,24 @@ async function seed() {
 
   await db.$transaction(async (tx) => {
     const existingUser = await tx.user.findUnique({ where: { id: demoUserId } });
-    if (!existingUser) {
-      await tx.user.create({ data: { id: demoUserId, displayName: "演示账号" } });
-    }
-
-    for (const [id, title] of [["sat", "SAT"], ["ielts", "雅思"], ["toefl", "托福"]]) {
+    for (const [id, title] of systemBooks) {
       await tx.book.upsert({ where: { id }, create: { id, title, kind: "SYSTEM" }, update: {} });
-    }
-
-    if (!existingUser) {
-      await tx.book.create({
-        data: { id: "demo-custom", title: "我的词书", kind: "CUSTOM", ownerId: demoUserId },
-      });
     }
 
     for (const { spelling, meaning, books } of samples) {
       const id = "system-" + spelling;
-      await tx.word.upsert({
+      const word = await tx.word.upsert({
         where: { id },
-        create: { id, spelling, meaning, source: "项目自编中文释义，见 prisma/samples.ts" },
+        create: { id, spelling, meaning, meaningZh: meaning, source: "项目自编中文释义，见 prisma/samples.ts" },
         update: {},
+        select: { meaningZh: true },
       });
+      if (!word.meaningZh?.trim()) {
+        await tx.word.updateMany({ where: { id, meaningZh: word.meaningZh }, data: { meaningZh: meaning } });
+      }
 
       for (const bookId of books) {
-        if (bookId === "demo-custom" && existingUser) continue;
+        if (bookId === defaultDemoBookId) continue;
         await tx.bookWord.upsert({
           where: { bookId_wordId: { bookId, wordId: id } },
           create: { bookId, wordId: id },
@@ -52,15 +46,7 @@ async function seed() {
       });
     }
 
-    if (!existingUser) {
-      await tx.enabledBook.create({ data: { userId: demoUserId, bookId: "sat" } });
-      await tx.wordProgress.createMany({
-        data: [
-          { userId: demoUserId, wordId: "system-evidence", firstLearnedAt: new Date(now.getTime() - 86_400_000), dueOn: learningDay(now) },
-          { userId: demoUserId, wordId: "system-contrast", firstLearnedAt: new Date(now.getTime() - 172_800_000), dueOn: learningDay(now, -1) },
-        ],
-      });
-    }
+    if (!existingUser) await restoreDemoDefaults(tx, now);
   });
 }
 

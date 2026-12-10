@@ -8,6 +8,9 @@ if (basePath && !/^(\/[A-Za-z0-9_-]+)+$/.test(basePath)) {
 
 const config: NextConfig = {
   basePath,
+  async redirects() {
+    return [{ source: "/books/import", destination: "/books/import/xlsx", permanent: true }];
+  },
   agentRules: false,
   experimental: { agentUpgrade: false },
 };

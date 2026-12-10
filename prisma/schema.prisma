@@ -28,6 +28,20 @@ model User {
   submissions StudySubmission[]
   studySettings StudySettings?
   importConfirmations ImportConfirmation[]
+  xlsxImportPreviews XlsxImportPreview[]
+}
+
+model XlsxImportPreview {
+  confirmedHash String?
+  confirmedBookId String?
+  userId    String
+  id        String
+  title     String
+  units     Json
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, id])
 }
 
 model ImportConfirmation {
@@ -49,6 +63,7 @@ model StudySettings {
 }
 
 model Book {
+  units   BookUnit[]
   id      String        @id
   title   String
   kind    BookKind
@@ -64,6 +79,11 @@ model Word {
   id             String           @id
   spelling       String
   meaning        String
+  meaningZh      String?
+  meaningEn      String?
+  phoneticUk     String?
+  phoneticUs     String?
+  examples       Json?
   source         String?
   memberships    BookWord[]
   annotations    WordAnnotation[]
@@ -87,6 +107,7 @@ model WordAnnotation {
 }
 
 model BookWord {
+  unitMembers UnitWord[]
   bookId String
   wordId String
   book   Book   @relation(fields: [bookId], references: [id], onDelete: Cascade)
@@ -94,6 +115,31 @@ model BookWord {
 
   @@id([bookId, wordId])
   @@index([wordId])
+}
+
+model BookUnit {
+  bookId   String
+  id       String
+  name     String
+  position Int
+  book     Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  members  UnitWord[]
+
+  @@id([bookId, id])
+  @@unique([bookId, position])
+}
+
+model UnitWord {
+  bookId   String
+  unitId   String
+  wordId   String
+  position Int
+  unit     BookUnit @relation(fields: [bookId, unitId], references: [bookId, id], onDelete: Cascade)
+  member   BookWord @relation(fields: [bookId, wordId], references: [bookId, wordId], onDelete: Cascade)
+
+  @@id([bookId, unitId, wordId])
+  @@unique([bookId, unitId, position])
+  @@index([bookId, wordId])
 }
 
 model EnabledBook {
@@ -134,6 +180,7 @@ model StudySession {
   active Boolean?    @default(true)
   user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   items  StudyItem[]
+  roundState LearnRound?
 
   @@unique([userId, kind, active])
 }
@@ -148,6 +195,7 @@ model StudyItem {
   session   StudySession    @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   word      Word            @relation(fields: [wordId], references: [id], onDelete: Restrict)
   questions StudyQuestion[]
+  roundMembers LearnRoundMember[]
 
   @@unique([sessionId, wordId])
   @@index([sessionId, completed, position])
@@ -161,10 +209,48 @@ model StudyQuestion {
   options        Json
   meaning        String
   meaningVersion Int
+  explanation    Json?
   revealedAt     DateTime?
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
+  roundMember    LearnRoundMember?
 
+  @@index([itemId])
+}
+
+enum LearnRoundPhase {
+  study
+  test
+  mistakes
+  complete
+}
+
+model LearnRound {
+  sessionId          String            @id
+  round              Int               @default(1)
+  phase              LearnRoundPhase   @default(study)
+  cursorItemId       String?
+  revision           Int               @default(0)
+  advanced           Boolean           @default(false)
+  successorSessionId String?
+  session            StudySession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  members            LearnRoundMember[]
+}
+
+model LearnRoundMember {
+  sessionId    String
+  round        Int
+  itemId       String
+  position     Int
+  visited      Boolean        @default(false)
+  testPosition Int?
+  questionId   String?        @unique
+  state        LearnRound     @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
+  item         StudyItem      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  question     StudyQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
+
+  @@id([sessionId, round, itemId])
+  @@unique([sessionId, round, position])
   @@index([itemId])
 }
 

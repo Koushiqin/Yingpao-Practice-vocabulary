@@ -9,7 +9,14 @@ export const learnedSortLabels = {
 } as const;
 
 type LearnedSort = keyof typeof learnedSortLabels;
-type LearnedWord = { wordId: string; spelling: string; meaning: string; firstLearnedAt: Date };
+type LearnedWord = {
+  wordId: string;
+  spelling: string;
+  meaning: string;
+  firstLearnedAt: Date;
+  meaningZh?: string | null;
+  meaningEn?: string | null;
+};
 type LearnedQuery = { bookId?: string; sort: LearnedSort; page: number };
 const pageSize = 20;
 
@@ -29,7 +36,7 @@ export function learnedQuery(params: URLSearchParams): LearnedQuery {
   };
 }
 
-export async function listLearnedWords({ bookId, sort, page }: LearnedQuery) {
+export async function listLearnedWords({ bookId, sort, page }: LearnedQuery, includeMeanings = false) {
   const bookFilter = bookId ? Prisma.sql`
     AND EXISTS (
       SELECT 1 FROM "BookWord" AS member
@@ -41,6 +48,7 @@ export async function listLearnedWords({ bookId, sort, page }: LearnedQuery) {
   ` : Prisma.empty;
   const items = await db.$queryRaw<LearnedWord[]>`
     SELECT progress."wordId", progress."firstLearnedAt", word."spelling", word."meaning"
+      ${includeMeanings ? Prisma.sql`, word."meaningZh", word."meaningEn"` : Prisma.empty}
     FROM "WordProgress" AS progress
     JOIN "Word" AS word ON word."id" = progress."wordId"
     WHERE progress."userId" = ${demoUserId} ${bookFilter}

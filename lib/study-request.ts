@@ -13,6 +13,10 @@ export async function handleStudyRequest(request: Request, kind: StudyKind) {
 
   try {
     if (payload.action === "start") return Response.json(await startLearning(kind));
+    if (kind === "LEARN" && payload.action === "resume-legacy" && "sessionId" in payload &&
+      typeof payload.sessionId === "string" && payload.sessionId) {
+      return Response.json(await startLearning(kind, payload.sessionId));
+    }
     if (
       "questionId" in payload && typeof payload.questionId === "string" &&
       "submissionId" in payload && typeof payload.submissionId === "string"

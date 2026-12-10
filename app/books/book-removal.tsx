@@ -1,28 +1,33 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useDetailWrite } from "./book-detail-controls";
+import { useState } from "react";
 
 type Props = {
   endpoint: string;
   bookId: string;
-  target: { title: string; wordId?: never } | { wordId: string; title: string };
+  target: { title: string; wordId?: never } | { wordId: string; title: string; unit?: { id: string; name: string } };
   afterRemoval?: string;
 };
 
 export function BookRemoval({ endpoint, bookId, target, afterRemoval }: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
-  const [pending, startTransition] = useTransition();
+  const [pending, write] = useDetailWrite();
   const label = target.wordId ? "移除词条" : "删除词书";
 
   function remove() {
-    if (!window.confirm(`确定${label}「${target.title}」？已学记录会保留。`)) return;
+    const action = target.wordId && target.unit ? `从「${target.unit.name}」移除词条` : label;
+    if (!window.confirm(`确定${action}「${target.title}」？已学记录会保留。`)) return;
     setError("");
-    startTransition(async () => {
+    write(async () => {
       try {
         const params = new URLSearchParams({ id: bookId });
-        if (target.wordId) params.set("wordId", target.wordId);
+        if (target.wordId) {
+          params.set("wordId", target.wordId);
+          if (target.unit) params.set("unitId", target.unit.id);
+        }
         const response = await fetch(endpoint + "?" + params, { method: "DELETE" });
         if (!response.ok) {
           const result = await response.json().catch(() => null);
@@ -39,7 +44,7 @@ export function BookRemoval({ endpoint, bookId, target, afterRemoval }: Props) {
 
   return (
     <>
-      <button type="button" className="maintenance-action" aria-label={`${label} ${target.title}`} disabled={pending} onClick={remove}>
+      <button type="button" className={target.wordId ? "maintenance-action" : "button"} aria-label={`${label} ${target.title}`} disabled={pending} onClick={remove}>
         {label}
       </button>
       {error && <span role="alert">{error}</span>}

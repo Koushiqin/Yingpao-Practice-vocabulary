@@ -1,12 +1,18 @@
 export type QuestionRef = { questionId: string; submissionId: string };
 
+export type StudyExample = { sentence: string; translation?: string };
+export type StudyExplanation = { meaningZh?: string; meaningEn?: string; examples: StudyExample[] };
+export type RevealedAnswer = { meaning: string; explanation?: StudyExplanation };
+
 export type StudyCard = QuestionRef & {
   wordId: string;
   spelling: string;
+  phoneticUk?: string;
+  phoneticUs?: string;
   annotations: { start: number; end: number; kind: "PREFIX" | "ROOT" | "SUFFIX"; explanation: string }[];
 } & (
   | { mode: "choice"; meaning: string; options: string[] }
-  | { mode: "self-assessment"; meaning: string | null; options: [] }
+  | { mode: "self-assessment"; meaning: string | null; explanation?: StudyExplanation; options: [] }
 );
 
 export type LearningState = {
@@ -28,9 +34,8 @@ export type AnswerInput = QuestionRef & (
   | { action: "self-assess"; passed: boolean }
 );
 
-export type AnswerResult = {
+export type AnswerResult = RevealedAnswer & {
   correct: boolean;
-  meaning: string;
   firstLearnedAt: string | null;
   dueOn: string | null;
   todayLearned: number;

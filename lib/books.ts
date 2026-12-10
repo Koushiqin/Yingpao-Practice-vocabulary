@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { customWordKey, customWordPrefix, newCustomWordId } from "./custom-word";
+import { customWordPrefix, newCustomWordId, sameWordContent, wordContentFields } from "./custom-word";
 import { demoUserId } from "./demo-account";
 import { db } from "./db";
 
@@ -7,9 +7,10 @@ const visibleBook = { OR: [{ kind: "SYSTEM" as const }, { ownerId: demoUserId }]
 const wordSummary = { id: true, spelling: true, meaning: true } as const;
 const enabledByDemo = { where: { userId: demoUserId }, select: { userId: true } };
 
-export function listDemoBooks() {
-  return db.book.findMany({
-    where: visibleBook,
+export async function listDemoBooks(query?: string) {
+  const title = query?.trim() ?? "";
+  const books = await db.book.findMany({
+    where: title ? { ...visibleBook, title: { contains: title } } : visibleBook,
     orderBy: [{ kind: "desc" }, { id: "asc" }],
     select: {
       id: true,
@@ -24,10 +25,23 @@ export function listDemoBooks() {
       },
     },
   });
+  if (!/[%_]/.test(title)) return books;
+
+  // SQLite LIKE treats % and _ as wildcards. Check those searches literally,
+  // with the same ASCII case folding that SQLite uses for regular searches.
+  const foldAsciiCase = (text: string) => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
+  const needle = foldAsciiCase(title);
+  return books.filter(book => foldAsciiCase(book.title).includes(needle));
 }
 
-export async function getDemoBook(id: string, page = 1) {
+export async function getDemoBook(
+  id: string,
+  page = 1,
+  { ungroupedOnly = false, includeMeanings = false, includeWordContent = false }:
+    { ungroupedOnly?: boolean; includeMeanings?: boolean; includeWordContent?: boolean } = {},
+) {
   const pageSize = 40;
+  const memberFilter = ungroupedOnly ? { unitMembers: { none: {} } } : {};
   const book = await db.book.findFirst({
     where: { id, ...visibleBook },
     select: {
@@ -35,12 +49,17 @@ export async function getDemoBook(id: string, page = 1) {
       title: true,
       kind: true,
       enabled: enabledByDemo,
-      _count: { select: { members: true } },
+      _count: { select: { members: { where: memberFilter } } },
       members: {
         skip: (page - 1) * pageSize,
+        where: memberFilter,
         take: pageSize,
         orderBy: [{ word: { spelling: "asc" } }, { wordId: "asc" }],
-        select: { word: { select: wordSummary } },
+        select: { word: { select: {
+          ...wordSummary,
+          meaningZh: includeMeanings || includeWordContent, meaningEn: includeMeanings || includeWordContent,
+          phoneticUk: includeWordContent, phoneticUs: includeWordContent, examples: includeWordContent,
+        } } },
       },
     },
   });
@@ -51,6 +70,18 @@ export async function getDemoBook(id: string, page = 1) {
     enabled: book.enabled.length > 0,
     pageCount: Math.max(1, Math.ceil(_count.members / pageSize)),
   };
+}
+
+export async function getDemoBookUnits(bookId: string) {
+  const units = await db.bookUnit.findMany({
+    where: { bookId, book: visibleBook },
+    orderBy: { position: "asc" },
+    select: { id: true, name: true, members: {
+      orderBy: { position: "asc" },
+      select: { member: { select: { word: { select: { id: true, ...wordContentFields } } } } },
+    } },
+  });
+  return units.map(unit => ({ ...unit, members: unit.members.map(row => row.member) }));
 }
 
 export function bookPageNumber(value: string | null | undefined) {
@@ -77,7 +108,9 @@ export async function setDemoBookEnabled(bookId: string, enabled: boolean) {
   return { enabled };
 }
 
-export function addDemoBookWord(bookId: string, spelling: string, meaning: string) {
+export function addDemoBookWord(bookId: string, content: {
+  spelling: string; meaning: string; meaningZh: string | null; meaningEn: string | null;
+}) {
   return db.$transaction(async (tx) => {
     // Acquire the SQLite write lock before checking for a duplicate.
     const count = await tx.$executeRaw`
@@ -86,20 +119,18 @@ export function addDemoBookWord(bookId: string, spelling: string, meaning: strin
     `;
     if (count === 0) return null;
 
-    const key = customWordKey(spelling, meaning);
     const candidates = await tx.word.findMany({
       where: {
         id: { startsWith: customWordPrefix },
-        meaning,
         memberships: { some: { bookId } },
       },
-      select: wordSummary,
+      select: { id: true, ...wordContentFields },
     });
-    const duplicate = candidates.find((word) => customWordKey(word.spelling, word.meaning) === key);
+    const duplicate = candidates.find((word) => sameWordContent(word, content));
     if (duplicate) return { id: duplicate.id, added: false };
 
     const word = await tx.word.create({
-      data: { id: newCustomWordId(), spelling, meaning, memberships: { create: { bookId } } },
+      data: { id: newCustomWordId(), ...content, memberships: { create: { bookId } } },
       select: { id: true },
     });
     return { ...word, added: true };
