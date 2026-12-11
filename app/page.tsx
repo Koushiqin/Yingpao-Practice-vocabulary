@@ -31,12 +31,11 @@ export default async function HomePage() {
         </p>
       )}
       {pending === 0 && <p>{reviewEmptyMessage(todayReviewed > 0)}</p>}
-      <div className="study-actions">
-        {pending > 0 && <Link className="button" href={routes.review}>到期复习</Link>}
-        <Link className={pending > 0 ? undefined : "button"} href={routes.learn}>学新词</Link>
-        {pending === 0 && <Link href={routes.review}>到期复习</Link>}
-        <Link href={routes.books}>查看词书</Link>
-        <Link href={routes.learned}>全部已学</Link>
+      <div className="study-actions home-actions">
+        <Link className="button" href={routes.learn}>学新词</Link>
+        <Link className="button" href={routes.review}>到期复习</Link>
+        <Link className="button home-action-secondary" href={routes.books}>查看词书</Link>
+        <Link className="button home-action-secondary" href={routes.learned}>全部已学</Link>
       </div>
     </section>
   );

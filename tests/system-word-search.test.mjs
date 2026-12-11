@@ -78,6 +78,51 @@ test("演示账号搜索并复用系统词条", async (t) => {
     assert.equal((await add("demo-custom", "missing-word")).status, 404);
   });
 
+  await t.test("系统词搜索按当前自建词书的整书归属返回添加状态", async () => {
+    const { GET, POST } = await import("../app/api/words/route.ts");
+    const { DELETE } = await import("../app/api/books/route.ts");
+    const bookId = "membership-search";
+    const wordId = "system-predict";
+    const otherBookId = "membership-search-other";
+    await db.book.createMany({ data: [bookId, otherBookId].map(id => ({
+      id, ownerId: "demo", kind: "CUSTOM", title: "搜索归属",
+    })) });
+    await db.word.create({ data: { id: "custom-predict-search", spelling: "predict", meaning: "自定义解释",
+      memberships: { create: { bookId } } } });
+
+    const scoped = id => GET(new Request("http://localhost/api/words?" + new URLSearchParams({ q: "predict", bookId: id })));
+    const remove = unitId => DELETE(new Request("http://localhost/api/books?" + new URLSearchParams({
+      id: bookId, wordId, ...(unitId ? { unitId } : {}),
+    }), { method: "DELETE" }));
+    async function expectMembership(id, inBook) {
+      const response = await scoped(id);
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).items, [{ id: wordId, spelling: "predict", meaning: "预测", inBook }]);
+    }
+
+    await expectMembership(bookId, false);
+    assert.deepEqual(await post(POST, { bookId, wordId }), { status: 201, body: { wordId, added: true } });
+    await expectMembership(bookId, true);
+    await expectMembership(otherBookId, false);
+    assert.deepEqual(await post(POST, { bookId, wordId }), { status: 200, body: { wordId, added: false } });
+    assert.equal((await remove()).status, 200);
+    await expectMembership(bookId, false);
+    assert.deepEqual(await post(POST, { bookId, wordId }), { status: 201, body: { wordId, added: true } });
+
+    for (const [position, id] of ["first", "second"].entries()) {
+      await db.bookUnit.create({ data: { bookId, id, name: id, position } });
+      await db.unitWord.create({ data: { bookId, unitId: id, wordId, position: 0 } });
+    }
+    assert.equal((await remove("first")).status, 200);
+    await expectMembership(bookId, true);
+    assert.equal((await remove("second")).status, 200);
+    await expectMembership(bookId, false);
+
+    for (const id of ["private-book", "sat", "missing-book"]) assert.equal((await scoped(id)).status, 404);
+    assert.equal((await scoped("")).status, 400);
+    assert.deepEqual((await search("predict")).items, [{ id: wordId, spelling: "predict", meaning: "预测" }]);
+  });
+
   await t.test("跨书共用释义、标注与进度，学习、复习和首页各计一次", async (t) => {
     const { POST: books } = await import("../app/api/books/route.ts");
     const { POST: words } = await import("../app/api/words/route.ts");

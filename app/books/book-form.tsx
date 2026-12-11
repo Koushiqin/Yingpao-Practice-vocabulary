@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useDetailWrite } from "./book-detail-controls";
 import { useState, type FormEvent } from "react";
+import styles from "./book-detail.module.css";
 
 type Props = { endpoint: string } & (
   | { action: "create"; onSubmittingChange?: (submitting: boolean) => void }
@@ -61,6 +62,7 @@ export function BookForm(props: Props) {
   return (
     <form className={action === "set-enabled" ? undefined : "book-card book-form"} onSubmit={submit} aria-label={label}
       onChange={action === "add-word" ? event => setDirty(Array.from(new FormData(event.currentTarget).values()).some(Boolean)) : undefined}>
+      {action === "add-word" && <h2 className={styles.manualHeading}>手动添加</h2>}
       <div className="book-form-fields">
         {action === "create" && <label>词书名称<input name="title" required /></label>}
         {action === "add-word" && (
@@ -70,7 +72,9 @@ export function BookForm(props: Props) {
             <label>英文解释<input name="meaningEn" lang="en" readOnly={pending} /></label>
           </>
         )}
-        <button className="button" type="submit" disabled={pending}>{label}</button>
+        <button className="button" type="submit" aria-label={action === "add-word" ? label : undefined} disabled={pending}>
+          {action === "add-word" ? "添加" : label}
+        </button>
       </div>
       {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
     </form>

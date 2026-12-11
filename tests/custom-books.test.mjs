@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -35,6 +35,13 @@ test("演示账号管理自建词书和新词来源", async (t) => {
 
   function addWord(bookId, spelling, meaning, expectedStatus) {
     return books({ action: "add-word", bookId, spelling, meaning }, expectedStatus);
+  }
+
+  async function detail(bookId, view = "") {
+    const { GET } = await import("../app/api/books/route.ts");
+    const response = await GET(new Request("http://localhost/api/books?id=" + bookId + view));
+    assert.equal(response.status, 200);
+    return response.json();
   }
 
   await t.test("创建空词书后可查看，初始为停用", async () => {
@@ -76,6 +83,49 @@ test("演示账号管理自建词书和新词来源", async (t) => {
     }
   });
 
+  await t.test("改名只更新自建词书名称，允许同名并拒绝无权改名", async (renameTest) => {
+    const { db } = await import("../lib/db.ts");
+    await db.user.create({ data: { id: "other-owner", displayName: "其他账号" } });
+    await db.book.create({ data: { id: "other-book", title: "其他账号词书", kind: "CUSTOM", ownerId: "other-owner" } });
+    const { id } = await books({ action: "create", title: "改名前词书" }, 201);
+    await books({ action: "create", title: "同名词书" }, 201);
+    await addWord(id, "renamable", "可改名的", 201);
+    await books({ action: "set-enabled", bookId: id, enabled: true });
+    renameTest.after(() => books({ action: "set-enabled", bookId: id, enabled: false }));
+    const original = await detail(id);
+    for (const title of ["  同名词书  ", "同名词书"]) {
+      assert.deepEqual(await books({ action: "rename", bookId: id, title }), { id, title: "同名词书" });
+    }
+    assert.deepEqual(await detail(id), { ...original, title: "同名词书" });
+    const systemBook = await detail("sat");
+    for (const bookId of ["sat", "other-book", "missing-book"]) {
+      assert.deepEqual(await books({ action: "rename", bookId, title: "新名" }, 404), { error: "找不到自建词书。" });
+    }
+    assert.deepEqual(await detail("sat"), systemBook);
+    for (const data of [{ bookId: id, title: "  " }, { bookId: "", title: "新名" }, { bookId: id, title: 123 }]) {
+      assert.deepEqual(await books({ action: "rename", ...data }, 400), { error: "请选择词书并输入词书名称。" });
+    }
+  });
+
+  await t.test("Excel 词书改名后原草稿仍可重试，改写原草稿标题仍冲突", async () => {
+    const upload = await import("../app/api/import/xlsx/route.ts");
+    const confirm = await import("../app/api/import/xlsx/confirm/route.ts");
+    const template = await readFile(new URL("../public/templates/wordbook.xlsx", import.meta.url));
+    const preview = await upload.POST(new Request("http://localhost/api/import/xlsx", {
+      method: "POST", headers: { "x-file-name": "rename.xlsx" }, body: template,
+    }));
+    assert.equal(preview.status, 200);
+    const draft = await preview.json();
+    const confirmDraft = (data, status) => post(confirm.POST, "/api/import/xlsx/confirm", data, status);
+    const { bookId } = await confirmDraft(draft);
+    const original = await detail(bookId, "&view=units");
+    const title = "已改名的 Excel 词书";
+    await books({ action: "rename", bookId, title });
+    assert.deepEqual(await confirmDraft(draft), { bookId });
+    await confirmDraft({ ...draft, title }, 409);
+    assert.deepEqual(await detail(bookId, "&view=units"), { ...original, title });
+  });
+
   await t.test("启用后抽取自建词，停用后下一组只抽取其余启用来源", async () => {
     const { POST } = await import("../app/api/learn/route.ts");
     const learn = (data) => post(POST, "/api/learn", data);
@@ -93,6 +143,14 @@ test("演示账号管理自建词书和新词来源", async (t) => {
     await learn({ ...question, action: "reveal" });
     const result = await learn({ ...question, action: "self-assess", passed: true });
     assert.equal(result.finished, true);
+
+    const { GET } = await import("../app/api/learned/route.ts");
+    const learned = async () => (await GET(new Request("http://localhost/api/learned?bookId=" + bookId))).json();
+    const progress = await learned();
+    assert.equal(progress.items.length, 1);
+    assert.equal(progress.items[0].wordId, first.id);
+    await books({ action: "rename", bookId, title: "已改名的抽词测试" });
+    assert.deepEqual(await learned(), progress);
 
     await addWord(bookId, "prudent", "审慎的", 201);
     await books({ action: "set-enabled", bookId, enabled: false });

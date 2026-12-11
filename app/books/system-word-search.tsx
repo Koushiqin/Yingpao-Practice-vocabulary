@@ -1,35 +1,58 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useDetailWrite } from "./book-detail-controls";
-import { useState, type FormEvent } from "react";
+import { useBookMembershipChanges, useDetailWrite } from "./book-detail-controls";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { searchSystemWords } from "../../lib/words";
+import styles from "./book-detail.module.css";
 
-type Results = Awaited<ReturnType<typeof searchSystemWords>> & { query: string };
+type SearchTarget = { query: string; page: number };
+type Results = NonNullable<Awaited<ReturnType<typeof searchSystemWords>>> & { query: string; revision: number };
 
 export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookId: string }) {
   const router = useRouter();
+  const { revision, invalidate, currentRevision } = useBookMembershipChanges();
+  const latestRequest = useRef<{ target: SearchTarget; revision: number } | undefined>(undefined);
+  const [requestedTarget, setRequestedTarget] = useState<SearchTarget>();
   const [results, setResults] = useState<Results>();
-  const [addedIds, setAddedIds] = useState(() => new Set<string>());
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
+  const [searchError, setSearchError] = useState("");
   const [pending, setPending] = useState(false);
   const [adding, startAdding] = useDetailWrite();
+  const stale = Boolean(results && (
+    results.revision !== revision || results.query !== requestedTarget?.query || results.page !== requestedTarget?.page
+  ));
 
-  async function search(query: string, page: number) {
-    setFeedback("");
-    setError("");
+  const search = useCallback(async (target: SearchTarget) => {
+    const request = { target, revision: currentRevision() };
+    latestRequest.current = request;
+    setRequestedTarget(target);
+    const isCurrent = () => latestRequest.current === request && currentRevision() === request.revision;
+    setSearchError("");
     setPending(true);
     try {
-      const params = new URLSearchParams({ q: query, page: String(page) });
+      const params = new URLSearchParams({ bookId, q: target.query, page: String(target.page) });
       const response = await fetch(endpoint + "?" + params);
       if (!response.ok) throw new Error("搜索失败。");
-      setResults({ ...await response.json(), query });
+      const payload = await response.json();
+      if (isCurrent()) setResults({ ...payload, query: target.query, revision: request.revision });
     } catch {
-      setError("搜索失败，请重试。");
+      if (isCurrent()) setSearchError("搜索失败，请重试。");
     } finally {
-      setPending(false);
+      if (isCurrent()) setPending(false);
     }
+  }, [bookId, endpoint, currentRevision]);
+
+  useEffect(() => {
+    const request = latestRequest.current;
+    if (request && request.revision < revision) void search(request.target);
+  }, [revision, search]);
+
+  function submitSearch(query: string, page: number) {
+    setFeedback("");
+    setError("");
+    void search({ query, page });
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -39,10 +62,11 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
       setError("请输入单词拼写。");
       return;
     }
-    search(query, 1);
+    submitSearch(query, 1);
   }
 
   function add(wordId: string, spelling: string) {
+    if (pending || stale || adding || results?.revision !== currentRevision()) return;
     setFeedback("");
     setError("");
     startAdding(async () => {
@@ -57,8 +81,8 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
           setError(result.error ?? "添加失败，请重试。");
           return;
         }
-        setAddedIds((previous) => new Set(previous).add(wordId));
         setFeedback(result.added ? `已添加 ${spelling}。` : `这本词书已有 ${spelling}。`);
+        invalidate();
         router.refresh();
       } catch {
         setError("添加失败，请重试。");
@@ -67,31 +91,37 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
   }
 
   return (
-    <section className="book-card book-form" aria-labelledby="system-word-heading">
+    <section className={`book-card book-form ${styles.systemSearch}`} aria-labelledby="system-word-heading">
       <h2 id="system-word-heading">搜索系统词</h2>
-      <form className="book-form-fields" onSubmit={submit}>
+      <form className={`book-form-fields ${styles.searchForm}`} onSubmit={submit}>
         <label>单词拼写<input name="query" lang="en" required /></label>
-        <button className="button" type="submit" disabled={pending}>搜索</button>
+        <button className="button" type="submit">搜索</button>
       </form>
       {error && <p role="alert">{error}</p>}
       {feedback && <p role="status">{feedback}</p>}
+      {stale && <p role="status">结果待更新</p>}
+      {searchError && <p role="alert">{searchError}</p>}
+      {searchError && <button type="button" onClick={() => {
+        const request = latestRequest.current;
+        if (request) void search(request.target);
+      }}>重试</button>}
       {results && (
         <>
           {results.items.length ? (
-            <dl>
-              {results.items.map(({ id, spelling, meaning }) => (
-                <div key={id}>
+            <dl className={styles.searchResults}>
+              {results.items.map(({ id, spelling, meaning, inBook }) => (
+                <div className={styles.searchResult} key={id}>
                   <dt lang="en">{spelling}</dt>
-                  <dd className="study-actions">
-                    {meaning}
+                  <dd className={styles.searchMeaning}>
+                    <span>{meaning}</span>
                     <button
                       className="button"
                       type="button"
-                      disabled={pending || adding || addedIds.has(id)}
-                      aria-label={addedIds.has(id) ? `已添加 ${spelling}` : `添加 ${spelling}`}
+                      disabled={pending || stale || adding || inBook}
+                      aria-label={inBook ? `已添加 ${spelling}` : `添加 ${spelling}`}
                       onClick={() => add(id, spelling)}
                     >
-                      {addedIds.has(id) ? "已添加" : "添加"}
+                      {inBook ? "已添加" : "添加"}
                     </button>
                   </dd>
                 </div>
@@ -101,11 +131,11 @@ export function SystemWordSearch({ endpoint, bookId }: { endpoint: string; bookI
           {(results.page > 1 || results.hasNextPage) && (
             <nav className="study-actions book-pagination" aria-label="系统词搜索分页">
               {results.page > 1 && (
-                <button type="button" disabled={pending} onClick={() => search(results.query, results.page - 1)}>上一页</button>
+                <button type="button" disabled={pending || stale} onClick={() => submitSearch(results.query, results.page - 1)}>上一页</button>
               )}
               <span>第 {results.page} 页</span>
               {results.hasNextPage && (
-                <button type="button" disabled={pending} onClick={() => search(results.query, results.page + 1)}>下一页</button>
+                <button type="button" disabled={pending || stale} onClick={() => submitSearch(results.query, results.page + 1)}>下一页</button>
               )}
             </nav>
           )}

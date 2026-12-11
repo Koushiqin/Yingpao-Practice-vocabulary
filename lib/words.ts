@@ -12,19 +12,31 @@ const systemMembership = Prisma.sql`
   )
 `;
 
-type SystemWord = { id: string; spelling: string; meaning: string };
+type SystemWord = { id: string; spelling: string; meaning: string; inBook?: boolean };
 
-export async function searchSystemWords(params: URLSearchParams) {
+export async function searchSystemWords(params: URLSearchParams, bookId?: string) {
+  if (bookId && !await db.book.findFirst({
+    where: { id: bookId, ownerId: demoUserId, kind: "CUSTOM" }, select: { id: true },
+  })) return null;
   const query = params.get("q")?.trim();
   const page = bookPageNumber(params.get("page"));
+  const membership = bookId ? Prisma.sql`, EXISTS (
+    SELECT 1 FROM "BookWord" AS member
+    WHERE member."bookId" = ${bookId} AND member."wordId" = word."id"
+  ) AS "inBook"` : Prisma.empty;
   const rows = query ? await db.$queryRaw<SystemWord[]>`
-    SELECT word."id", word."spelling", word."meaning"
+    SELECT word."id", word."spelling", word."meaning" ${membership}
     FROM "Word" AS word
     WHERE instr(lower(word."spelling"), lower(${query})) > 0 AND ${systemMembership}
     ORDER BY word."spelling" COLLATE NOCASE, word."id"
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}
   ` : [];
-  return { items: rows.slice(0, pageSize), page, hasNextPage: rows.length > pageSize };
+  const items = rows.slice(0, pageSize);
+  return {
+    items: bookId ? items.map(word => ({ ...word, inBook: Boolean(word.inBook) })) : items,
+    page,
+    hasNextPage: rows.length > pageSize,
+  };
 }
 
 export function addSystemWord(bookId: string, wordId: string) {

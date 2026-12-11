@@ -102,13 +102,14 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     assert.equal((await request(review, start)).card, null);
   });
 
-  await t.test("首页优先展示复习并保留学习入口，清空后按当日结果展示空状态", async () => {
+  await t.test("首页固定先展示学新词再展示到期复习，清空后按当日结果展示空状态", async () => {
     assert.equal((await request(review, start)).reviewComplete, true);
     assert.match(renderToStaticMarkup(await HomePage()), /今日复习计划已完成/);
     clock("2027-01-03T03:00:00Z");
     const home = renderToStaticMarkup(await HomePage());
     assert.match(home, /href="\/review"[^>]*>[^<]*到期复习/);
-    assert.ok(home.indexOf('href="/review"') < home.indexOf('href="/learn"'));
+    assert.match(home, /href="\/learn"[^>]*>[^<]*学新词/);
+    assert.ok(home.indexOf('href="/learn"') < home.indexOf('href="/review"'));
     clock("2027-01-03T15:59:00Z");
     const { card } = await request(review, start);
     const submission = answer(card);

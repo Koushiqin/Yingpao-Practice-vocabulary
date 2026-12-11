@@ -1,4 +1,4 @@
-import { addDemoBookWord, bookPageNumber, createDemoBook, getDemoBook, getDemoBookUnits, setDemoBookEnabled } from "../../../lib/books";
+import { addDemoBookWord, bookPageNumber, createDemoBook, getDemoBook, getDemoBookUnits, renameDemoBook, setDemoBookEnabled } from "../../../lib/books";
 import { LearningError } from "../../../lib/sessions";
 import { removeFromCustomBook } from "../../../lib/word-maintenance";
 
@@ -20,6 +20,15 @@ export async function POST(request: Request) {
       return Response.json({ error: "请输入词书名称。" }, { status: 400 });
     }
     return Response.json(await createDemoBook(data.title.trim()), { status: 201 });
+  }
+  if (data?.action === "rename") {
+    const { bookId, title } = data;
+    if (typeof bookId !== "string" || !bookId.trim() || typeof title !== "string" || !title.trim()) {
+      return Response.json({ error: "请选择词书并输入词书名称。" }, { status: 400 });
+    }
+    const book = await renameDemoBook(bookId, title.trim());
+    if (!book) return Response.json({ error: "找不到自建词书。" }, { status: 404 });
+    return Response.json(book);
   }
   if (data?.action === "add-word") {
     const { bookId, spelling, meaning, meaningZh, meaningEn } = data;

@@ -3,7 +3,12 @@ import { editCustomMeaning } from "../../../lib/word-maintenance";
 import { LearningError } from "../../../lib/sessions";
 
 export async function GET(request: Request) {
-  return Response.json(await searchSystemWords(new URL(request.url).searchParams));
+  const params = new URL(request.url).searchParams;
+  const bookId = params.get("bookId")?.trim();
+  if (bookId === "") return Response.json({ error: "请选择自建词书。" }, { status: 400 });
+  const result = await searchSystemWords(params, bookId);
+  if (!result) return Response.json({ error: "找不到自建词书。" }, { status: 404 });
+  return Response.json(result);
 }
 
 export async function POST(request: Request) {

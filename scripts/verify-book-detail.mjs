@@ -14,7 +14,9 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
     await visible(text);
     assert.equal(await path(), expected);
   }
-  async function hold(method, action, { fail = false, page = detail, whilePending = () => blocked("正在保存", page) } = {}) {
+  async function hold(method, action, {
+    fail = false, failureText = "临时写入失败", page = detail, whilePending = () => blocked("正在保存", page),
+  } = {}) {
     await evaluate((method, fail) => {
       const fetchOriginal = window.fetch;
       window.releaseDetailWrite = null;
@@ -29,22 +31,43 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
     await until("请求已挂起", () => evaluate(() => Boolean(window.releaseDetailWrite)));
     await whilePending();
     await evaluate(() => window.releaseDetailWrite());
-    if (fail) await visible("临时写入失败");
+    if (fail) await visible(failureText);
+  }
+  async function assertManagement(enabled) {
+    const expected = [enabled ? "停用词书" : "启用词书", "修改名称", "删除词书"];
+    const state = await evaluate(expected => {
+      const title = document.querySelector("h1");
+      const status = title.nextElementSibling;
+      const buttons = [...document.querySelectorAll("header.page-heading button")]
+        .filter(button => expected.includes(button.textContent.trim()));
+      const positions = buttons.map(button => button.getBoundingClientRect());
+      return {
+        labels: buttons.map(button => button.textContent.trim()),
+        status: status.textContent,
+        smallerStatus: parseFloat(getComputedStyle(status).fontSize) < parseFloat(getComputedStyle(title).fontSize),
+        sameRow: positions.every(position => position.top === positions[0].top),
+        leftToRight: positions.every((position, index) => index === 0 || position.left > positions[index - 1].left),
+      };
+    }, expected);
+    assert.deepEqual(state, { labels: expected, status: enabled ? "已启用" : "未启用",
+      smallerStatus: true, sameRow: true, leftToRight: true });
   }
   await navigate(detail);
-  assert.ok(await evaluate(() => {
-    const title = document.querySelector("h1");
-    const status = title.nextElementSibling;
-    const [enable, remove] = document.querySelectorAll("header.page-heading button");
-    return status.textContent === "未启用" && parseFloat(getComputedStyle(status).fontSize) < parseFloat(getComputedStyle(title).fontSize)
-      && enable.getBoundingClientRect().top === remove.getBoundingClientRect().top;
-  }));
+  await assertManagement(false);
+  const manualForm = 'form[aria-label="添加词条"]';
+  assert.deepEqual(await evaluate(selector => {
+    const form = document.querySelector(selector);
+    return {
+      title: form?.querySelector("h2")?.textContent.trim(),
+      submit: form?.querySelector('button[type="submit"]')?.textContent.trim(),
+    };
+  }, manualForm), { title: "手动添加", submit: "添加" });
   await fill("spelling", "detail-draft");
   await fill("meaningEn", "draft content");
-  await hold("POST", () => click("添加词条"), { fail: true });
+  await hold("POST", () => click("添加词条", manualForm), { fail: true });
   await blocked("请先处理");
   assert.equal(await evaluate(() => document.querySelector("[name=meaningEn]").value), "draft content");
-  await hold("POST", () => click("添加词条"));
+  await hold("POST", () => click("添加词条", manualForm));
   await visible("词条已添加");
   await leave();
   await api("/api/books", { action: "add-word", bookId: id, spelling: "second", meaningZh: "第二" });
@@ -55,9 +78,9 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
   await click("编辑 second 的释义");
   await fill("第二行释义", "另一个草稿", '[aria-label="second 的词条操作"] textarea[name=meaningZh]');
   await blocked("请先处理");
-  await click("取消");
+  await click("取消", ".book-detail");
   await blocked("请先处理");
-  await click("取消");
+  await click("取消", ".book-detail");
   await leave();
 
   await navigate(detail);
@@ -76,19 +99,203 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
   await navigate(detail);
   await hold("POST", () => click("启用词书"));
   await visible("停用词书");
+  await assertManagement(true);
   await fill("query", "predict");
   await leave();
   await navigate(detail);
   await fill("query", "predict");
   await hold("GET", () => click("搜索"), { whilePending: leave });
 
-  await api("/api/words", { bookId: id, wordId: "system-predict" });
+  const searchPredict = async () => {
+    await fill("query", "predict");
+    await click("搜索");
+  };
+  const addReady = () => until("predict 可添加", () => evaluate(() =>
+    document.querySelector('button[aria-label="添加 predict"]')?.disabled === false));
+  const added = () => until("predict 显示已添加", () => evaluate(() =>
+    document.querySelector('button[aria-label="已添加 predict"]')?.disabled));
+  const removePredict = accept => respondToDialog(accept, () => click("移除词条 predict"));
+  const removed = () => until("详情已移除 predict", () => evaluate(() =>
+    !document.querySelector('button[aria-label="移除词条 predict"]')));
+
   await navigate(detail);
-  await fill("query", "predict");
-  await click("搜索");
+  await searchPredict();
   await hold("POST", () => click("添加 predict"));
-  await visible("这本词书已有 predict");
-  await leave();
+  await visible("已添加 predict。");
+  await added();
+  await removePredict(false);
+  await added();
+  await hold("DELETE", () => removePredict(true), { fail: true });
+  await added();
+  await fill("query", "r");
+  await click("搜索");
+  await until("旧结果中的其他系统词原本可添加", () => evaluate(() =>
+    document.querySelector('button[aria-label="添加 clarify"]')?.disabled === false));
+
+  await hold("GET", () => removePredict(true), {
+    fail: true, failureText: "搜索失败，请重试。", whilePending: removed,
+  });
+  await visible("结果待更新");
+  assert.equal(await evaluate(() => document.querySelector('button[aria-label="添加 clarify"]')?.disabled), true);
+  await click("重试");
+  await addReady();
+  await searchPredict();
+  await addReady();
+  await click("添加 predict");
+  await added();
+
+  const pagination = '[aria-label="系统词搜索分页"]';
+  const searchSustain = async () => {
+    await fill("query", "sustain");
+    await click("搜索");
+  };
+  const sustainReady = () => until("sustain 可添加", () => evaluate(() =>
+    document.querySelector('button[aria-label="添加 sustain"]')?.disabled === false));
+
+  async function withHeldSustain(holdCount, scenario) {
+    await evaluate(holdCount => {
+      const original = window.fetch;
+      const requests = [];
+      window.heldSustain = { original, requests };
+      window.fetch = async (...args) => {
+        const url = new URL(String(args[0]), location.origin);
+        if (!url.pathname.endsWith("/api/words") || (args[1]?.method ?? "GET") !== "GET") return original(...args);
+        const query = url.searchParams.get("q");
+        if (query === "predict" && url.searchParams.get("page") === "1") {
+          const response = await original(...args);
+          return Response.json({ ...await response.json(), hasNextPage: true });
+        }
+        if (query !== "sustain") return original(...args);
+        const target = [url.searchParams.get("bookId"), query, url.searchParams.get("page")];
+        const held = requests.length < holdCount;
+        const request = { target };
+        requests.push(request);
+        const mode = held ? await new Promise(resolve => { request.release = resolve; }) : "live";
+        if (mode === "failure") return Response.json({ error: "临时查询失败" }, { status: 503 });
+        if (mode === "obsolete") return Response.json({
+          items: [{ id: "old-sustain", spelling: "obsolete-sustain", meaning: "旧响应", inBook: true }],
+          page: 1, hasNextPage: false,
+        });
+        return original(...args);
+      };
+    }, holdCount);
+    const waitForRequests = async count => {
+      await until(`已发起 ${count} 次 sustain 查询`, () => evaluate(count =>
+        window.heldSustain.requests.length >= count, count));
+      assert.deepEqual(await evaluate(() => window.heldSustain.requests.map(({ target }) => target)),
+        Array.from({ length: count }, () => [id, "sustain", "1"]));
+    };
+    const release = (index, mode) => evaluate(async (index, mode) => {
+      window.heldSustain.requests[index].release(mode);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, index, mode);
+    try {
+      await scenario(waitForRequests, release);
+    } finally {
+      await evaluate(() => {
+        const { original, requests } = window.heldSustain;
+        window.fetch = original;
+        for (const request of requests) request.release?.("failure");
+        delete window.heldSustain;
+      });
+    }
+  }
+
+  await withHeldSustain(2, async (waitForRequests, release) => {
+    await searchSustain();
+    await waitForRequests(1);
+    await removePredict(true);
+    await removed();
+    await waitForRequests(2);
+    await release(1, "live");
+    await sustainReady();
+    await release(0, "obsolete");
+    assert.ok(await evaluate(() =>
+      document.querySelector('button[aria-label="添加 sustain"]')?.disabled === false &&
+      !document.querySelector('button[aria-label="已添加 obsolete-sustain"]')));
+    console.log("Task 08: membership refresh kept the pending search and ignored its obsolete response.");
+  });
+
+  await withHeldSustain(1, async (waitForRequests, release) => {
+    await searchPredict();
+    await addReady();
+    assert.equal(await evaluate(selector => document.querySelector(selector + " button")?.disabled, pagination), false);
+    await searchSustain();
+    await waitForRequests(1);
+    await release(0, "failure");
+    await visible("搜索失败，请重试。");
+    const staleState = await evaluate(selector => ({
+      status: document.body.innerText.includes("结果待更新"),
+      addDisabled: document.querySelector('button[aria-label="添加 predict"]')?.disabled,
+      pageDisabled: document.querySelector(selector + " button")?.disabled,
+    }), pagination);
+    assert.deepEqual(staleState, { status: true, addDisabled: true, pageDisabled: true });
+    await click("重试");
+    await waitForRequests(2);
+    await sustainReady();
+    assert.equal(await evaluate(() => document.body.innerText.includes("结果待更新")), false);
+    console.log("Task 08: a failed new query disabled old results and retry restored the requested search.");
+  });
+  await searchPredict();
+  await addReady();
+  await click("添加 predict");
+  await added();
+
+  // Force a second search page without expanding the demo's system dictionary.
+  await evaluate(() => {
+    const original = window.fetch;
+    window.searchPageRequests = [];
+    window.fetch = async (...args) => {
+      const url = new URL(String(args[0]), location.origin);
+      if (!url.pathname.endsWith("/api/words") || (args[1]?.method ?? "GET") !== "GET") return original(...args);
+      const page = url.searchParams.get("page");
+      if (page === "1") {
+        const response = await original(...args);
+        return Response.json({ ...await response.json(), hasNextPage: true });
+      }
+      const query = url.searchParams.get("q");
+      return new Promise(resolve => window.searchPageRequests.push({ query, page, resolve }));
+    };
+  });
+  await searchPredict();
+  await click("下一页", pagination);
+  await until("翻页查询已挂起", () => evaluate(() => window.searchPageRequests.length === 1));
+  await removePredict(true);
+  await removed();
+  await until("归属重查继续读取第二页", () => evaluate(() => window.searchPageRequests.length === 2));
+  assert.deepEqual(await evaluate(() => window.searchPageRequests.map(({ query, page }) => [query, page])),
+    [["predict", "2"], ["predict", "2"]]);
+  await evaluate(async () => {
+    window.searchPageRequests[0].resolve(Response.json({ error: "过期查询" }, { status: 503 }));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await added();
+  assert.equal(await evaluate(() => document.querySelector('[aria-label="系统词搜索分页"] button')?.disabled), true);
+  assert.equal(await evaluate(() => document.body.innerText.includes("搜索失败")), false);
+  await evaluate(() => window.searchPageRequests[1].resolve(Response.json({ items: [], page: 2, hasNextPage: false })));
+  await visible("第 2 页");
+  await click("上一页", pagination);
+  await addReady();
+  await click("下一页", pagination);
+  await until("另一条翻页查询已挂起", () => evaluate(() => window.searchPageRequests.length === 3));
+  await fill("query", "sustain");
+  await click("搜索");
+  await until("新搜索结果已显示", () => evaluate(() =>
+    document.querySelector('button[aria-label="添加 sustain"]')?.disabled === false));
+  await evaluate(async () => {
+    window.searchPageRequests[2].resolve(Response.json({ items: [], page: 2, hasNextPage: false }));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.ok(await evaluate(() => document.querySelector('button[aria-label="添加 sustain"]')?.disabled === false));
+
+  await searchPredict();
+  await addReady();
+  await hold("GET", () => click("添加 predict"), { whilePending: async () => {
+    await visible("已添加 predict。");
+    await until("详情列表已完成刷新", () => evaluate(() =>
+      Boolean(document.querySelector('button[aria-label="移除词条 predict"]'))));
+    await leave();
+  } });
 
   for (let i = 0; i < 38; i++) {
     await api("/api/books", { action: "add-word", bookId: id, spelling: "zzz" + String(i).padStart(2, "0"), meaningEn: "pagination" });

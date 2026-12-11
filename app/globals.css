@@ -47,6 +47,13 @@ a:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 4px; 
   font-weight: 650;
 }
 .button:hover { background: var(--color-primary-hover); }
+.home-actions > a { border: 1px solid transparent; }
+.home-actions > .home-action-secondary {
+  background: var(--color-primary-text);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.home-actions > .home-action-secondary:hover { background: var(--color-status-background); }
 
 .page-heading { padding-block: 2.5rem 1.5rem; }
 .book-grid {

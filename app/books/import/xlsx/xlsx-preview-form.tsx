@@ -132,6 +132,7 @@ export function XlsxPreviewForm({ endpoint, maxBytes, maxConfirmBytes, children 
                   </thead>
                   <tbody>
                     {unit.rows.map(row => {
+                      const spelling = row.spelling.trim();
                       const errors = row.errors.concat(validation.rowErrors.get(row.id) ?? []);
                       const errorId = errors.length ? `xlsx-row-error-${row.id}` : undefined;
                       return (
@@ -144,9 +145,10 @@ export function XlsxPreviewForm({ endpoint, maxBytes, maxConfirmBytes, children 
                             <td data-field="meaningEn">{row.meaningEn}</td>
                             <td data-field="rawExamples">{row.rawExamples}</td>
                             <td data-field="rawTranslations">{row.examples?.every(({ translation }) => !translation) ? "" : row.rawTranslations}</td>
-                            <td>
+                            <td className={styles.rowActions}>
                               <button type="button" aria-describedby={errorId} disabled={pending} onClick={() => setEditing(row)}>编辑</button>
-                              <button type="button" disabled={pending} onClick={() => updateRow(row.id)}>删除词条</button>
+                              <button type="button" aria-label={spelling ? `删除 ${spelling}` : "删除词条"}
+                                disabled={pending} onClick={() => updateRow(row.id)}>删除</button>
                             </td>
                           </tr>
                           {errorId && (

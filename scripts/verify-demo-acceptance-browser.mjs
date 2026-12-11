@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { withBrowser } from "./verification-browser.mjs";
@@ -54,6 +54,60 @@ try {
       await writeFile(join(screenshots, name + ".png"), Buffer.from(data, "base64"));
     }
 
+    async function assertHomeActions({ hasDue, mobile }) {
+      const expectedLinks = [
+        ["学新词", basePath + "/learn"],
+        ["到期复习", basePath + "/review"],
+        ["查看词书", basePath + "/books"],
+        ["全部已学", basePath + "/learned"],
+      ];
+      const homeState = await evaluate(() => {
+        const intro = document.querySelector("main .intro");
+        const links = [...intro.querySelectorAll(".study-actions a")];
+        return {
+          links: links.map(link => [link.textContent.trim(), link.getAttribute("href")]),
+          colors: links.map(link => {
+            const style = getComputedStyle(link);
+            return [style.backgroundColor, style.color, style.borderRadius];
+          }),
+          heights: links.map(link => link.getBoundingClientRect().height),
+          rows: new Set(links.map(link => link.getBoundingClientRect().top)).size,
+          overflow: document.documentElement.scrollWidth > innerWidth,
+          pending: Number([...intro.querySelectorAll("p")].find(p => p.textContent.startsWith("待复习")).querySelector("strong").textContent),
+          notice: [...intro.querySelectorAll("p")].map(p => p.textContent.trim())
+            .find(text => text === "今日复习计划已完成" || text === "暂无待复习词") ?? null,
+        };
+      });
+      assert.deepEqual(homeState.links, expectedLinks);
+      const blue = ["rgb(39, 83, 224)", "rgb(255, 255, 255)", "12px"];
+      const white = ["rgb(255, 255, 255)", "rgb(39, 83, 224)", "12px"];
+      assert.deepEqual(homeState.colors, [blue, blue, white, white]);
+      assert.equal(new Set(homeState.heights).size, 1);
+      assert.equal(homeState.overflow, false);
+      assert.equal(homeState.rows > 1, mobile);
+      assert.equal(homeState.pending > 0, hasDue);
+      assert.equal(homeState.notice, hasDue ? null : "今日复习计划已完成");
+      if (!mobile) return;
+
+      const focusedLinks = [];
+      for (let index = 0; index < 12 && focusedLinks.length < expectedLinks.length; index++) {
+        for (const type of ["keyDown", "keyUp"]) {
+          await command("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+        }
+        const focusedLink = await evaluate(() => {
+          const link = document.activeElement;
+          if (!link.matches("main .intro .study-actions a")) return null;
+          const style = getComputedStyle(link);
+          return {
+            name: link.textContent.trim(),
+            visible: link.matches(":focus-visible") && style.outlineStyle === "solid" && parseFloat(style.outlineWidth) > 0,
+          };
+        });
+        if (focusedLink) focusedLinks.push(focusedLink);
+      }
+      assert.deepEqual(focusedLinks, expectedLinks.map(([name]) => ({ name, visible: true })));
+    }
+
     setScenario("浅蓝主题、移动和桌面布局");
     for (const width of [360, 1440]) {
       await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -63,6 +117,7 @@ try {
       ]) {
         await navigate(path);
         await visible(title);
+        if (name === "home") await assertHomeActions({ hasDue: true, mobile: width === 360 });
         if (name === "learn" || name === "review") {
           await until("词卡加载", () => evaluate(() => Boolean(document.querySelector(".study-spelling"))));
         }
@@ -178,18 +233,36 @@ try {
     const shared = sharedPath.split("/").at(-1);
     await visible("共享进度验收");
 
-    setScenario("选词书、搜索加入、跨书共享及到期复习");
+    setScenario("搜索加入、同页移除再加、改名查找和继续学习");
     await fill("query", "predict");
     await click("搜索");
     await click("添加 predict");
     await visible("已添加 predict。");
+    await respondToDialog(true, () => click("移除词条 predict"));
+    await click("添加 predict");
+    await visible("已添加 predict。");
+    const sharedNewTitle = "共享进度词书已改名";
+    await click("修改名称", "header.page-heading");
+    await fill("title", sharedNewTitle, 'dialog[open] input[name="title"]');
+    await click("确认", "dialog[open]");
+    await until("同一路径显示改名后的共享词书", () => evaluate((path, title) =>
+      location.pathname === path && document.querySelector("h1")?.textContent === title, sharedPath, sharedNewTitle));
     for (const bookId of ["sat", shared]) {
       assert.deepEqual((await bookDetails(bookId)).members.filter(({ word }) => word.spelling === "predict")
         .map(({ word }) => word.id), ["system-predict"]);
     }
     await click("启用词书");
     await visible("停用词书");
-    await go("/learn");
+    await go("/books?q=" + encodeURIComponent(sharedNewTitle));
+    assert.equal(await evaluate((id, title) => {
+      const link = document.getElementById(id)?.querySelector("a");
+      return link?.textContent === title && link.getAttribute("href");
+    }, shared, sharedNewTitle), sharedPath);
+    await navigate(home);
+    const learnLink = await evaluate(() => [...document.links].find(link =>
+      link.textContent.trim() === "学新词")?.getAttribute("href"));
+    assert.equal(learnLink, basePath + "/learn");
+    await navigate(learnLink);
     await visible("学习 1 / 2");
     const sharedGroup = await readRound();
     assert.deepEqual(members(sharedGroup.sessionId), ["system-predict", "system-sustain"]);
@@ -223,6 +296,8 @@ try {
     const due = await state("review");
     assert.equal(due.card.wordId, "system-evidence");
     await answerReview(due.card);
+    await navigate(home);
+    await assertHomeActions({ hasDue: false, mobile: false });
 
     setScenario("停用词书后续做同一道题，下一组只从启用书抽取");
     await toggle("sat", false);
@@ -434,6 +509,171 @@ try {
     await visible("学习 1 / 1");
     await visible("legacynewround");
     assert.notEqual(await roundSession(), old.sessionId);
+
+    setScenario("手动和 Excel 词书改名");
+    const template = await readFile(new URL("../public/templates/wordbook.xlsx", import.meta.url));
+    const upload = await fetch(origin + basePath + "/api/import/xlsx", {
+      method: "POST", headers: { "x-file-name": encodeURIComponent("验收改名前乙.xlsx") }, body: template,
+    });
+    assert.equal(upload.status, 200, await upload.clone().text());
+    const draft = await upload.json();
+    const confirmImport = () => api(basePath + "/api/import/xlsx/confirm", draft);
+    const { bookId: importedBookId } = await confirmImport();
+    const manualTitle = "验收改名前甲";
+    const manualBookId = await makeBook(manualTitle);
+    const dialog = 'dialog[open]';
+    const input = dialog + ' input[name="title"]';
+    const manage = "header.page-heading";
+    const openRename = async title => {
+      await click("修改名称", manage);
+      await until("焦点位于预填的词书名称", () => evaluate((selector, name) => {
+        const field = document.querySelector(selector);
+        return field && document.activeElement === field && field.value === name;
+      }, input, title));
+    };
+    const closedRename = () => until("弹窗关闭且焦点回到改名入口", () => evaluate(selector =>
+      !document.querySelector(selector) && document.activeElement?.textContent.trim() === "修改名称", dialog));
+    for (const [bookId, oldTitle, newTitle] of [
+      [manualBookId, manualTitle, "验收改名后甲"],
+      [importedBookId, draft.title, "验收改名后乙"],
+    ]) {
+      const path = "/books/" + bookId;
+      await go(path);
+      for (const cancel of [
+        () => click("关闭", dialog),
+        () => click("取消", dialog),
+        async () => {
+          for (const type of ["keyDown", "keyUp"]) {
+            await command("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+          }
+        },
+      ]) {
+        await openRename(oldTitle);
+        await fill("title", "应丢弃的草稿", input);
+        await cancel();
+        await closedRename();
+        assert.equal((await bookDetails(bookId)).title, oldTitle);
+      }
+      await openRename(oldTitle);
+      await fill("title", "快速重开前丢弃的草稿", input);
+      await evaluate(selector => {
+        const cancel = [...document.querySelectorAll(selector + " button")]
+          .find(button => button.textContent.trim() === "取消");
+        const reopen = [...document.querySelectorAll("header.page-heading button")]
+          .find(button => button.textContent.trim() === "修改名称");
+        cancel.click();
+        reopen.click();
+      }, dialog);
+      await until("快速重开已完成浏览器绘制", () => evaluate(() => {
+        if (!window.renameReopenPainted) requestAnimationFrame(() =>
+          requestAnimationFrame(() => { window.renameReopenPainted = true; }));
+        return window.renameReopenPainted;
+      }));
+      assert.equal(await evaluate(selector => document.querySelector(selector).value, input), oldTitle);
+      assert.equal(await evaluate(selector => document.activeElement === document.querySelector(selector), input), true);
+      await click("取消", dialog);
+      await closedRename();
+      await openRename(oldTitle);
+      await fill("title", newTitle, input);
+      await evaluate(endpoint => {
+        const original = window.fetch;
+        window.fetch = async (url, init) => {
+          if (url !== endpoint || init?.method !== "POST" || JSON.parse(init.body).action !== "rename") {
+            return original(url, init);
+          }
+          await new Promise(resolve => { window.releaseRename = resolve; });
+          window.fetch = original;
+          return Response.json({ error: "临时改名失败" }, { status: 503 });
+        };
+      }, basePath + "/api/books");
+      await click("确认", dialog);
+      await until("改名请求已挂起", () => evaluate(() => Boolean(window.releaseRename)));
+      assert.deepEqual(await evaluate(selector => [...document.querySelectorAll(selector + " button")]
+        .map(button => button.disabled), dialog), [true, true, true]);
+      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      assert.equal(await evaluate(selector => Boolean(document.querySelector(selector)), dialog), true);
+      await evaluate(() => { window.releaseRename(); });
+      await visible("临时改名失败");
+      assert.equal(await evaluate(selector => document.querySelector(selector).value, input), newTitle);
+      await click("确认", dialog);
+      await closedRename();
+      await until("原路径显示新词书名称", () => evaluate((title, path) =>
+        location.pathname === path && document.querySelector("h1")?.textContent === title, newTitle, basePath + path));
+      await openRename(newTitle);
+      await click("取消", dialog);
+      await closedRename();
+      await go("/books?q=" + encodeURIComponent(newTitle));
+      assert.equal(await evaluate((id, title) => document.getElementById(id)?.textContent === title, bookId, newTitle), true);
+      await go("/books?q=" + encodeURIComponent(oldTitle));
+      await visible("没有找到匹配的词书");
+      await go("/learned?bookId=" + bookId);
+      assert.deepEqual(await evaluate(() => {
+        const select = document.querySelector('select[name="bookId"]');
+        return { id: select.value, title: select.selectedOptions[0].textContent };
+      }), { id: bookId, title: newTitle });
+    }
+    assert.deepEqual(await confirmImport(), { bookId: importedBookId });
+    assert.equal((await bookDetails(importedBookId)).title, "验收改名后乙");
+
+    for (const renameAgain of [false, true]) {
+      setScenario(renameAgain ? "连续改名时旧刷新迟到" : "详情刷新延迟时重开改名");
+      const slowRenameBookId = await makeBook("Before");
+      const slowRenamePath = "/books/" + slowRenameBookId;
+      await go(slowRenamePath);
+      await evaluate(path => {
+        const original = window.fetch;
+        const refreshes = [];
+        window.renameRefreshes = refreshes;
+        window.fetch = async (url, init) => {
+          const target = new URL(url instanceof Request ? url.url : url, location.origin);
+          if (target.pathname !== path || !new Headers(init?.headers ?? url.headers).has("rsc")) {
+            return original(url, init);
+          }
+          const response = await original(url, init);
+          await new Promise(resolve => refreshes.push(resolve));
+          return response;
+        };
+        window.restoreRenameRefreshes = () => {
+          window.fetch = original;
+          refreshes.forEach(release => release());
+        };
+      }, basePath + slowRenamePath);
+      try {
+        await openRename("Before");
+        await fill("title", "  After  ", input);
+        await click("确认", dialog);
+        await closedRename();
+        await until("第一次详情刷新已挂起", () => evaluate(() => window.renameRefreshes.length === 1));
+        assert.equal(await evaluate(() => document.querySelector("h1").textContent), "Before");
+        const firstRename = await bookDetails(slowRenameBookId);
+        assert.equal(firstRename.id, slowRenameBookId);
+        assert.equal(firstRename.title, "After");
+        await click("修改名称", manage);
+        assert.equal(await evaluate(selector => document.querySelector(selector).value, input), "After");
+
+        if (renameAgain) {
+          await fill("title", "Latest", input);
+          await click("确认", dialog);
+          await closedRename();
+          const latestRename = await bookDetails(slowRenameBookId);
+          assert.equal(latestRename.id, slowRenameBookId);
+          assert.equal(latestRename.title, "Latest");
+          await evaluate(() => window.renameRefreshes[0]());
+          await until("第二次详情刷新已挂起", () => evaluate(() => window.renameRefreshes.length === 2));
+          await openRename("Latest");
+        }
+        await fill("title", "Still editing", input);
+        await evaluate(index => window.renameRefreshes[index](), renameAgain ? 1 : 0);
+        await until("详情显示最近保存的名称", () => evaluate(title =>
+          document.querySelector("h1").textContent === title, renameAgain ? "Latest" : "After"));
+        assert.equal(await evaluate(selector => document.querySelector(selector).value, input), "Still editing");
+        await click("取消", dialog);
+        await closedRename();
+      } finally {
+        await evaluate(() => window.restoreRenameRefreshes());
+      }
+    }
     console.log("Demo browser acceptance passed.");
   });
 } finally {

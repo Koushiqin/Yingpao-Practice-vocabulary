@@ -96,6 +96,15 @@ export function createDemoBook(title: string) {
   });
 }
 
+export async function renameDemoBook(bookId: string, title: string) {
+  const [book] = await db.book.updateManyAndReturn({
+    where: { id: bookId, kind: "CUSTOM", ownerId: demoUserId },
+    data: { title },
+    select: { id: true, title: true },
+  });
+  return book ?? null;
+}
+
 export async function setDemoBookEnabled(bookId: string, enabled: boolean) {
   const book = await db.book.findFirst({ where: { id: bookId, ...visibleBook }, select: { id: true } });
   if (!book) return null;

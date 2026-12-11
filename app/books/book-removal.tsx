@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useDetailWrite } from "./book-detail-controls";
+import { useBookMembershipChanges, useDetailWrite } from "./book-detail-controls";
 import { useState } from "react";
 
 type Props = {
@@ -15,6 +15,7 @@ export function BookRemoval({ endpoint, bookId, target, afterRemoval }: Props) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, write] = useDetailWrite();
+  const { invalidate } = useBookMembershipChanges();
   const label = target.wordId ? "移除词条" : "删除词书";
 
   function remove() {
@@ -34,6 +35,7 @@ export function BookRemoval({ endpoint, bookId, target, afterRemoval }: Props) {
           setError(result?.error ?? "操作失败，请重试。");
           return;
         }
+        if (target.wordId) invalidate();
         if (afterRemoval) router.replace(afterRemoval);
         router.refresh();
       } catch {

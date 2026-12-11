@@ -140,8 +140,34 @@ await withBrowser(origin, workspace, async ({
   }, previewHeading), { title: "新增词表模板", count: "共 3 个单元", titleIsLarger: true });
   assert.deepEqual(await evaluate(() => [...document.querySelectorAll("table th")]
     .map(cell => cell.textContent).filter(text => ["Excel 行号", "行校验"].includes(text))), []);
-  await click("删除词条", unit3);
+  assert.deepEqual(await evaluate(scope => {
+    const region = document.querySelector(scope);
+    const target = region.querySelector("tr[data-row-id]");
+    return {
+      labels: [...target.querySelectorAll("button")].map(button => button.textContent.trim()),
+      accessibleDelete: target.querySelector("button:last-child").getAttribute("aria-label"),
+    };
+  }, unit3), { labels: ["编辑", "删除"], accessibleDelete: "删除 hello" });
+  await command("Emulation.setDeviceMetricsOverride", { width: 360, height: 720, deviceScaleFactor: 1, mobile: true });
+  try {
+    assert.ok(await evaluate(scope => {
+      const region = document.querySelector(scope);
+      region.scrollLeft = region.scrollWidth;
+      return region.scrollWidth > region.clientWidth && region.scrollLeft > 0 &&
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...region.querySelectorAll("tr[data-row-id] button")].every(button => {
+          const text = document.createRange();
+          text.selectNodeContents(button);
+          return text.getClientRects().length === 1;
+        });
+    }, unit3), "窄屏下表格可横向滚动，编辑和删除文字各占一行");
+    await click("删除", unit3);
+  } finally {
+    await command("Emulation.clearDeviceMetricsOverride");
+  }
   await until("第三单元的草稿行已删除", async () => await unit3Rows() === 0);
+  assert.equal(await evaluate(selector => document.querySelector(selector).nextElementSibling.textContent.trim(),
+    previewHeading), "共 3 个单元");
   assert.match(await respondToDialog(false, () => uploadFile(download)), /未保存的编辑将丢失/);
   assert.equal(await unit3Rows(), 0);
   assert.match(await respondToDialog(true, () => uploadFile(invalid)), /未保存的编辑将丢失/);
@@ -463,7 +489,8 @@ await withBrowser(origin, workspace, async ({
     ["行校验", sheet(header,
       row(2, inline("A2", "unmatched-preview-word")),
       row(5, inline("A5", "same"), inline("D5", "同义")),
-      row(8, inline("A8", "SAME"), inline("D8", "同义")))],
+      row(8, inline("A8", "SAME"), inline("D8", "同义")),
+      row(10, inline("D10", "待删除的缺拼写词条")))],
     ["容量校验", sheet(header, ...capacityRows, row(302, inline("E302", "fixture meaning")))],
   ]));
   await navigate(href);
@@ -484,6 +511,7 @@ await withBrowser(origin, workspace, async ({
   const missingMeaningId = uploadedRowId(draftPreview, "行校验", 2);
   const originalWordId = uploadedRowId(draftPreview, "行校验", 5);
   const duplicateId = uploadedRowId(draftPreview, "行校验", 8);
+  const invalidRemovedId = uploadedRowId(draftPreview, "行校验", 10);
   const missingSpellingId = uploadedRowId(draftPreview, "容量校验", 302);
   const removedId = uploadedRowId(draftPreview, "容量校验", 2);
   assert.match(await issues(missingMeaningId), /请填写中文解释或英文解释/);
@@ -497,6 +525,19 @@ await withBrowser(origin, workspace, async ({
   const beforeDraftSave = await request("/books");
   assert.ok(beforeDraftSave.ok);
   assert.ok(!(await beforeDraftSave.text()).includes(draftTitle));
+
+  const draftRowIds = unit => evaluate(name => [...document.querySelectorAll(
+    `[aria-label="${name} 词条"] tr[data-row-id]`,
+  )].map(entry => entry.dataset.rowId), unit);
+  const otherIssues = await Promise.all([missingMeaningId, duplicateId].map(issues));
+  assert.match(await issues(invalidRemovedId), /请填写单词/);
+  assert.equal(await evaluate(selector => document.querySelector(selector + " button:last-child").getAttribute("aria-label"),
+    rowSelector(invalidRemovedId)), "删除词条");
+  await click("删除", rowSelector(invalidRemovedId));
+  await until("缺拼写的目标行及其错误已删除", () => evaluate(id =>
+    !document.querySelector(`[data-row-id="${id}"], [data-row-error-for="${id}"]`), invalidRemovedId));
+  assert.deepEqual(await draftRowIds("行校验"), [missingMeaningId, originalWordId, duplicateId]);
+  assert.deepEqual(await Promise.all([missingMeaningId, duplicateId].map(issues)), otherIssues);
 
   await click("编辑", rowSelector(missingMeaningId));
   await present("dialog[open]");
@@ -520,9 +561,11 @@ await withBrowser(origin, workspace, async ({
   await click("保存修改", "dialog");
   await visible(unitError);
   assert.equal(await issues(missingSpellingId), "");
-  await click("删除词条", rowSelector(removedId));
+  assert.equal((await draftRowIds("容量校验")).length, 301);
+  await click("删除", rowSelector(removedId));
   await until("单元恢复至 300 词后提示消失", () =>
     evaluate(value => !document.body.innerText.includes(value), unitError));
+  assert.equal((await draftRowIds("容量校验")).length, 300);
 
   const editedDraftTitle = draftTitle + "-edited";
   await fill("title", editedDraftTitle);
@@ -530,7 +573,7 @@ await withBrowser(origin, workspace, async ({
   const confirmedDraft = await until("记录已修正草稿的确认请求", () => evaluate(() => window.draftAcceptance.confirm));
   assert.equal(confirmedDraft.previewId, draftPreview.previewId);
   assert.deepEqual(confirmedDraft.units.map(unit => [unit.id, unit.rows.map(row => row.id)]),
-    draftPreview.units.map(unit => [unit.id, unit.rows.filter(row => row.id !== removedId).map(row => row.id)]));
+    draftPreview.units.map(unit => [unit.id, unit.rows.filter(row => row.id !== removedId && row.id !== invalidRemovedId).map(row => row.id)]));
   const correctedBookId = await until("原草稿修正后确认成功", () => evaluate(path => {
     const id = location.pathname.slice((path + "/books/").length);
     return /^[0-9a-f-]{36}$/.test(id) && id;
@@ -538,6 +581,16 @@ await withBrowser(origin, workspace, async ({
   const corrected = await book(correctedBookId);
   assert.equal(corrected.title, editedDraftTitle);
   assert.deepEqual(corrected.units.map(unit => [unit.name, unit.members.length]), [["行校验", 3], ["容量校验", 300]]);
+  setScenario("修改已确认词书的名称并原样重试已编辑草稿");
+  const renamedDraftTitle = editedDraftTitle + "-renamed";
+  await click("修改名称", "header.page-heading");
+  await fill("title", renamedDraftTitle, 'dialog[open] input[name="title"]');
+  await click("确认", "dialog[open]");
+  await until("原词书详情显示新名称", () => evaluate((path, title) =>
+    location.pathname === path && document.querySelector("h1")?.textContent === title,
+  basePath + "/books/" + correctedBookId, renamedDraftTitle));
+  assert.deepEqual(await api(basePath + "/api/import/xlsx/confirm", confirmedDraft), { bookId: correctedBookId });
+  assert.deepEqual(await book(correctedBookId), { ...corrected, title: renamedDraftTitle });
 
   setScenario("真实上传三种换行的合法例句，并保留错配行供修正");
   const pairingFile = join(workspace, "example-pairing.xlsx");

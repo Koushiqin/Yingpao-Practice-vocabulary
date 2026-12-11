@@ -27,6 +27,7 @@
   white-space: pre-wrap;
 }
 .table th { white-space: nowrap; }
+.rowActions button { white-space: nowrap; }
 .table .rowError td {
   background: var(--color-status-background);
   color: var(--color-status-text);

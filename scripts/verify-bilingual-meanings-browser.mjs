@@ -10,8 +10,9 @@ assert.match(origin ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.equal(resolve(database), resolve(workspace, "browser.db"));
 
 await withBrowser(origin, workspace, async ({
-  until, buttonPresent, evaluate, navigate, visible, row, click, fill, api, setScenario, respondToDialog,
+  until, buttonPresent, evaluate, navigate, visible, row, click, fill, api, setScenario, respondToDialog, command,
 }) => {
+  const manualForm = 'form[aria-label="添加词条"]';
   async function edit(spelling, meaning, language) {
     await click("编辑 " + spelling + " 的释义");
     const selector = language === "en" ? "textarea[name=meaningEn]" : "textarea[name=meaningZh]";
@@ -33,7 +34,7 @@ await withBrowser(origin, workspace, async ({
   await click("保存并返回");
   await visible("请先处理");
   assert.equal(await evaluate(() => document.querySelector("[name=spelling]").value), "crisp-browser");
-  await click("添加词条");
+  await click("添加词条", manualForm);
   await visible("请填写中文解释或英文解释");
   const entries = [
     { spelling: "crisp-browser", zh: "", en: "firm and fresh" },
@@ -44,7 +45,7 @@ await withBrowser(origin, workspace, async ({
     await fill("spelling", spelling);
     await fill("meaningZh", zh);
     await fill("meaningEn", en);
-    await click("添加词条");
+    await click("添加词条", manualForm);
     await row(".book-detail", spelling, zh || en);
   }
   await navigate(detail);
@@ -111,13 +112,16 @@ await withBrowser(origin, workspace, async ({
   }
 
   setScenario("搜索和重复加入同一系统词");
-  for (const feedback of ["已添加 predict。", "这本词书已有 predict。"]) {
-    await navigate(detail);
-    await fill("query", "predict");
-    await click("搜索");
-    await click("添加 predict");
-    await visible(feedback);
-  }
+  await navigate(detail);
+  await fill("query", "predict");
+  await click("搜索");
+  await click("添加 predict");
+  await visible("已添加 predict。");
+  await navigate(detail);
+  await fill("query", "predict");
+  await click("搜索");
+  await until("词书中已有的系统词不可重复添加", () => evaluate(() =>
+    document.querySelector('button[aria-label="已添加 predict"]')?.disabled));
   const systemBook = await api("/api/books?id=" + book.id);
   assert.deepEqual(systemBook.members.filter(({ word }) => word.spelling === "predict").map(({ word }) => word.id),
     ["system-predict"]);
@@ -125,5 +129,40 @@ await withBrowser(origin, workspace, async ({
   assert.ok(await evaluate(() => Boolean(document.querySelector('.book-detail [aria-label="移除词条 predict"]'))));
   setScenario("独立草稿、写入挂起、错误和分页回退");
   await verifyDetailWrites({ api, click, evaluate, fill, navigate, respondToDialog, until, visible });
+
+  setScenario("系统词搜索桌面对齐与窄屏长释义");
+  const longMeaning = "unbrokenmeaning".repeat(18);
+  const fixtures = new DatabaseSync(database);
+  const original = fixtures.prepare('SELECT meaning FROM "Word" WHERE id = ?').get("system-clarify");
+  const setMeaning = fixtures.prepare('UPDATE "Word" SET meaning = ? WHERE id = ?');
+  try {
+    setMeaning.run(longMeaning, "system-clarify");
+    await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await navigate(detail);
+    await fill("query", "r");
+    await click("搜索");
+    await until("同页显示待添加和已添加的系统词", () => evaluate(() =>
+      document.querySelector('button[aria-label="添加 clarify"]')?.disabled === false &&
+      document.querySelector('button[aria-label="已添加 predict"]')?.disabled));
+    const rightEdges = await evaluate(() => {
+      const search = document.querySelector('section[aria-labelledby="system-word-heading"]');
+      return [...search.querySelectorAll('button[type="submit"], button[aria-label="添加 clarify"], button[aria-label="已添加 predict"]')]
+        .map(button => button.getBoundingClientRect().right);
+    });
+    assert.equal(rightEdges.length, 3);
+    assert.ok(Math.max(...rightEdges) - Math.min(...rightEdges) <= 2, `搜索与结果按钮右边缘应对齐，实际为 ${rightEdges}`);
+
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await until("390px 视口下内容和按钮完整呈现", () => evaluate(meaning => {
+      const action = document.querySelector('button[aria-label="添加 clarify"]');
+      const bounds = action.getBoundingClientRect();
+      return window.innerWidth === 390 && document.documentElement.scrollWidth <= 390 &&
+        action.closest("dd").textContent.includes(meaning) && bounds.left >= 0 && bounds.right <= 390;
+    }, longMeaning));
+  } finally {
+    setMeaning.run(original.meaning, "system-clarify");
+    fixtures.close();
+    await command("Emulation.clearDeviceMetricsOverride");
+  }
   console.log("01 browser verification passed: capture, learning, legacy edits, review, system-word reuse.");
 });

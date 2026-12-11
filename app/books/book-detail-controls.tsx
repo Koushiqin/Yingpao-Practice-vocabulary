@@ -5,8 +5,19 @@ import { useRouter } from "next/navigation";
 
 type Blocker = "draft" | "pending";
 const DetailContext = createContext<((id: string, blocker?: Blocker) => void) | null>(null);
+const MembershipContext = createContext<{
+  revision: number;
+  invalidate: () => void;
+  currentRevision: () => number;
+} | null>(null);
 
-export function useDetailWrite(draft = false) {
+export function useBookMembershipChanges() {
+  const changes = useContext(MembershipContext);
+  if (!changes) throw new Error("Book membership changes require BookDetailControls.");
+  return changes;
+}
+
+export function useDetailWrite(draft = false, { waitForTransition = true } = {}) {
   const [saving, setSaving] = useState(false);
   const [pending, startTransition] = useTransition();
   const register = useContext(DetailContext);
@@ -18,21 +29,30 @@ export function useDetailWrite(draft = false) {
   }, [register, id, saving, draft]);
   function write(request: () => Promise<void>) {
     setSaving(true);
-    startTransition(async () => {
+    async function save() {
       try {
         await request();
       } finally {
         setSaving(false);
       }
-    });
+    }
+    if (waitForTransition) startTransition(save);
+    else void save();
   }
-  return [saving || pending, write] as const;
+  return [saving || (waitForTransition && pending), write] as const;
 }
 
 export function BookDetailControls({ children }: { children: ReactNode }) {
   const router = useRouter();
   const blockers = useRef(new Map<string, Blocker>());
   const [feedback, setFeedback] = useState("");
+  const membershipRevision = useRef(0);
+  const [revision, setRevision] = useState(0);
+  const currentRevision = useCallback(() => membershipRevision.current, []);
+  const invalidate = useCallback(() => {
+    membershipRevision.current += 1;
+    setRevision(membershipRevision.current);
+  }, []);
   const register = useCallback((id: string, blocker?: Blocker) => {
     if (blocker) blockers.current.set(id, blocker);
     else blockers.current.delete(id);
@@ -50,6 +70,8 @@ export function BookDetailControls({ children }: { children: ReactNode }) {
   return <DetailContext.Provider value={register}>
     <button type="button" className="button" onClick={leave}>保存并返回</button>
     {feedback && <p role="status">{feedback}</p>}
-    {children}
+    <MembershipContext.Provider value={{ revision, invalidate, currentRevision }}>
+      {children}
+    </MembershipContext.Provider>
   </DetailContext.Provider>;
 }

@@ -1,6 +1,8 @@
 ﻿.title, .manage, .sounds { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4rem 1rem; }
 .title { margin-bottom: .75rem; }
 .manage { align-items: flex-start; }
+.renameHeading { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; }
+.manualHeading { margin-bottom: .75rem; }
 :global(.book-detail) dl > .row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
   align-items: start;
@@ -13,8 +15,19 @@
 .sounds { align-items: start; flex-wrap: nowrap; color: var(--color-muted); font-weight: 400; gap: .2rem .6rem; }
 .actions { display: grid; justify-items: start; gap: .75rem; min-width: 0; }
 .actions > button { min-height: 2rem; }
+.systemSearch { --search-action-width: 6.25rem; }
+.systemSearch .searchForm, .searchMeaning {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--search-action-width);
+  gap: .75rem;
+}
+.searchResults > .searchResult { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.searchMeaning { align-items: start; }
+.searchMeaning > button { white-space: nowrap; }
 @media (max-width: 44rem) {
   :global(.book-detail) dl > .row, :global(.book-detail) dl > .row:has(.actions) { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
   .row dd:empty { display: none; }
   .actions { display: flex; flex-wrap: wrap; align-items: start; }
+  .searchResults > .searchResult, .searchMeaning { grid-template-columns: minmax(0, 1fr); }
+  .searchMeaning > button { justify-self: end; width: var(--search-action-width); }
 }
