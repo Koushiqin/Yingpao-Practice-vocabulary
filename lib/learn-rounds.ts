@@ -4,6 +4,7 @@ import { countLearnedToday, newLearnItems, recordLearnItemPass, toAnswerResult, 
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
 import { shuffle } from "./shuffle";
+import { readDailyLearningPlan } from "./statistics";
 import { isCorrectStudyAnswer } from "./study-rules";
 
 type Tx = Prisma.TransactionClient;
@@ -48,6 +49,7 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
   const common = {
     sessionId: round.sessionId, round: round.round, revision: round.revision,
     ...await progressCounts(tx, round.sessionId), todayLearned: await countLearnedToday(userId, tx, now),
+    dailyPlan: await readDailyLearningPlan(tx, userId, now),
   };
   if (round.phase === "complete") return { ...common, phase: "complete" };
   if (round.phase === "mistakes") {
@@ -96,9 +98,10 @@ async function addMembers(tx: Tx, sessionId: string, round: number, itemIds: str
   });
 }
 
-async function createRoundGroup(tx: Tx, userId: string, now: Date) {
+async function createRoundGroup(tx: Tx, userId: string, now: Date, autonomous = false) {
   const { learnCapacity } = await readStudyCapacities(userId, tx);
-  const items = await newLearnItems(tx, userId, now, learnCapacity);
+  const mode = autonomous ? "autonomous" : process.env.VOCAB_IDENTITY_MODE === "demo" ? "unplanned" : "planned";
+  const items = await newLearnItems(tx, userId, now, learnCapacity, mode);
   if (!items.length) return null;
   const session = await tx.studySession.create({
     data: { userId, kind: "LEARN", items: { create: items } },
@@ -110,13 +113,17 @@ async function createRoundGroup(tx: Tx, userId: string, now: Date) {
   return round;
 }
 
-async function resume(tx: Tx, userId: string, now: Date): Promise<LearnRoundState> {
+async function emptyState(tx: Tx, userId: string, now: Date): Promise<LearnRoundState> {
+  return { phase: "empty", dailyPlan: await readDailyLearningPlan(tx, userId, now) };
+}
+
+async function resume(tx: Tx, userId: string, now: Date, autonomous = false): Promise<LearnRoundState> {
   const current = await tx.studySession.findFirst({
     where: { userId, kind: "LEARN", active: true }, include: { roundState: true },
   });
   if (current && !current.roundState) return { phase: "legacy", sessionId: current.id };
-  const round = current?.roundState ?? await createRoundGroup(tx, userId, now);
-  return round ? readState(tx, userId, round, now) : { phase: "empty" };
+  const round = current?.roundState ?? await createRoundGroup(tx, userId, now, autonomous);
+  return round ? readState(tx, userId, round, now) : emptyState(tx, userId, now);
 }
 
 function updateRound(tx: Tx, round: LearnRound, changes: Prisma.LearnRoundUpdateInput) {
@@ -144,10 +151,10 @@ async function startTest(tx: Tx, userId: string, round: LearnRound, members: Rou
   return updateRound(tx, round, { phase: "test", cursorItemId: null });
 }
 
-async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: boolean, now: Date): Promise<LearnRoundState> {
+async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: boolean, now: Date, autonomous: boolean): Promise<LearnRoundState> {
   if (round.phase !== "complete") return conflict();
   if (round.advanced) {
-    if (!round.successorSessionId) return { phase: "empty" };
+    if (!round.successorSessionId) return emptyState(tx, userId, now);
     const successor = await tx.learnRound.findFirst({
       where: { sessionId: round.successorSessionId, session: { userId, kind: "LEARN", active: true } },
     });
@@ -155,15 +162,15 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
   }
   if (!active) return conflict();
   await tx.studySession.update({ where: { id: round.sessionId }, data: { active: null } });
-  const successor = await createRoundGroup(tx, userId, now);
+  const successor = await createRoundGroup(tx, userId, now, autonomous);
   // Keep the completed cursor valid so a retry can read the committed outcome.
   await tx.learnRound.update({ where: { sessionId: round.sessionId },
     data: { advanced: true, successorSessionId: successor?.sessionId ?? null } });
-  return successor ? readState(tx, userId, successor, now) : { phase: "empty" };
+  return successor ? readState(tx, userId, successor, now) : emptyState(tx, userId, now);
 }
 
 type RoundNavigation = Extract<LearnRoundAction, { sessionId: string }>;
-type RoundQuestionAction = Exclude<LearnRoundAction, { action: "resume" } | RoundNavigation>;
+type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
 
 async function navigateRound(tx: Tx, userId: string, input: RoundNavigation, now: Date) {
   const session = await tx.studySession.findFirst({
@@ -171,7 +178,9 @@ async function navigateRound(tx: Tx, userId: string, input: RoundNavigation, now
   });
   const round = session?.roundState;
   if (!round || round.round !== input.round || round.revision !== input.revision) return conflict();
-  if (input.action === "next-group") return nextGroup(tx, userId, round, session.active === true, now);
+  if (input.action === "next-group" || input.action === "continue-autonomous") {
+    return nextGroup(tx, userId, round, session.active === true, now, input.action === "continue-autonomous");
+  }
   if (!session.active) return conflict();
   const members = await membersFor(tx, round);
   if (input.action === "start-test") return readState(tx, userId, await startTest(tx, userId, round, members), now);
@@ -250,8 +259,9 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
 
 export function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
   return inStudyTransaction(userId, (tx, now) => {
-    if (input.action === "resume") return resume(tx, userId, now);
-    return "sessionId" in input ? navigateRound(tx, userId, input, now) : actOnQuestion(tx, userId, input, now);
+    if ("sessionId" in input) return navigateRound(tx, userId, input, now);
+    if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
+    return resume(tx, userId, now, input.action === "continue-autonomous");
   });
 }
 

@@ -202,9 +202,12 @@ test("新词分轮学习的阶段、接口隔离和词条维护", async t => {
     const quiz = await begin(newGroup);
     const finished = await act(answer(quiz.card, "丙"));
     const empty = await step(finished, "next-group");
-    assert.deepEqual(empty, { phase: "empty" });
+    assert.deepEqual(empty, { phase: "empty", dailyPlan: {
+      status: "no-plan", autonomousGoal: null, autonomousPassed: 3, canContinueAutonomous: false,
+    } });
     await add(bookId, "rounddelta", { meaningZh: "丁" });
-    assert.deepEqual(await step(finished, "next-group"), empty);
+    assert.deepEqual(await step(finished, "next-group"),
+      { ...empty, dailyPlan: { ...empty.dailyPlan, canContinueAutonomous: true } });
     await step(done, "next-group", {}, 409);
     await request(learn, finish, 409);
     await end(done.sessionId, "LEARN", 409);

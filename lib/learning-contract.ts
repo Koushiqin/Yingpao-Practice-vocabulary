@@ -50,3 +50,10 @@ export type StudyCapacities = { learnCapacity: number; reviewCapacity: number };
 export const maxDailyGoal = 2_147_483_647;
 
 export type DailyGoalSetting = { goal: number };
+
+export type DailyLearningPlan = {
+  status: "pending" | "complete" | "no-plan" | "insufficient";
+  autonomousGoal: number | null;
+  autonomousPassed: number;
+  canContinueAutonomous: boolean;
+};

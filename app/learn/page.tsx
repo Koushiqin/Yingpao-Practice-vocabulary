@@ -14,7 +14,8 @@ export default async function LearnPage() {
       <header className="page-heading">
         <h1>学新词</h1>
       </header>
-      <RoundsCard endpoint={basePath + "/api/learn/rounds"} legacyEndpoint={basePath + "/api/learn"} />
+      <RoundsCard endpoint={basePath + "/api/learn/rounds"} legacyEndpoint={basePath + "/api/learn"}
+        demo={process.env.VOCAB_IDENTITY_MODE === "demo"} />
     </>
   );
 }

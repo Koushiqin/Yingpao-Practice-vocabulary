@@ -1,11 +1,11 @@
-import type { AnswerInput, AnswerResult, QuestionRef, RevealInput, RevealedAnswer, StudyCard } from "./learning-contract";
+import type { AnswerInput, AnswerResult, DailyLearningPlan, QuestionRef, RevealInput, RevealedAnswer, StudyCard } from "./learning-contract";
 
 export type LearnRoundCursor = { sessionId: string; round: number; revision: number };
 
 export type LearnRoundAction =
-  | { action: "resume" }
+  | { action: "resume" | "continue-autonomous" }
   | ({ action: "visit"; itemId: string } & LearnRoundCursor)
-  | ({ action: "start-test" | "continue" | "next-group" } & LearnRoundCursor)
+  | ({ action: "start-test" | "continue" | "next-group" | "continue-autonomous" } & LearnRoundCursor)
   | RevealInput
   | AnswerInput;
 
@@ -13,6 +13,7 @@ type RoundProgress = LearnRoundCursor & {
   total: number;
   completed: number;
   todayLearned: number;
+  dailyPlan: DailyLearningPlan;
 };
 
 export type RoundStudyCard = Pick<StudyCard, "wordId" | "spelling" | "phoneticUk" | "phoneticUs" | "annotations">
@@ -24,7 +25,7 @@ export type RoundTestCard = QuestionRef & Pick<StudyCard, "wordId" | "spelling">
 );
 
 export type LearnRoundState =
-  | { phase: "empty" }
+  | { phase: "empty"; dailyPlan: DailyLearningPlan }
   | { phase: "legacy"; sessionId: string }
   | (RoundProgress & { phase: "study"; card: RoundStudyCard; previousItemId: string | null;
       nextItemId: string | null; canStartTest: boolean; position: number; roundTotal: number })

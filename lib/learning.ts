@@ -5,8 +5,10 @@ import { learningDay } from "./learning-day";
 import { primaryMeaning, questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { countReviewedToday, resetReviewAfterTeacherPass, reviewCandidates, reviewProgress } from "./review";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
+import { autonomousWordFilter, readAutonomousGoalProgress } from "./statistics";
 import { isCorrectStudyAnswer, sampleNewWords } from "./study-rules";
 import { getTeacherCardsForNewGroup, recordTeacherPass } from "./teacher-task-batches";
+import { readTeacherDay } from "./teacher-tasks";
 
 const dayInMs = 86_400_000;
 
@@ -19,26 +21,36 @@ export async function countLearnedToday(userId: string, tx: Prisma.TransactionCl
   return recent.filter(({ firstLearnedAt }) => learningDay(firstLearnedAt) === day).length;
 }
 
-export async function newWordCandidates(tx: Prisma.TransactionClient, userId: string, learnCapacity: number) {
+export async function newWordCandidates(
+  tx: Prisma.TransactionClient, userId: string, learnCapacity: number, excluded: string[] = [],
+) {
   return sampleNewWords(await tx.word.findMany({
-    where: {
-      memberships: { some: { book: { enabled: { some: { userId } } } } },
-      progress: { none: { userId } },
-    },
+    where: { ...autonomousWordFilter(userId), ...(excluded.length && { id: { notIn: excluded } }) },
     select: { id: true },
   }), learnCapacity);
 }
 
 export async function newLearnItems(
   tx: Prisma.TransactionClient, userId: string, now: Date, capacity: number,
+  mode: "planned" | "autonomous" | "unplanned" = "planned",
 ): Promise<Prisma.StudyItemUncheckedCreateWithoutSessionInput[]> {
   const teacher = await getTeacherCardsForNewGroup(tx, userId, now);
-  if (teacher.length) {
-    return teacher.slice(0, capacity).map(({ wordId, batchIds }, position) => ({
-      wordId, position, teacherBatches: { createMany: { data: batchIds.map(batchId => ({ batchId })) } },
-    }));
+  const items = teacher.slice(0, capacity).map(({ wordId, batchIds }, position) => ({
+    wordId, position, teacherBatches: { createMany: { data: batchIds.map(batchId => ({ batchId })) } },
+  }));
+  const space = capacity - items.length;
+  if (!space) return items;
+
+  const { autonomousGoal, autonomousPassed } = await readAutonomousGoalProgress(tx, userId, now);
+  let limit = autonomousGoal === null ? 0 : Math.min(space, autonomousGoal - autonomousPassed);
+  if (!items.length && autonomousGoal === null) {
+    if (mode === "autonomous" || (mode === "unplanned" && !(await readTeacherDay(tx, userId, now)).hasPlan)) {
+      limit = space;
+    }
   }
-  return (await newWordCandidates(tx, userId, capacity)).map(({ id: wordId }, position) => ({ wordId, position }));
+  if (limit <= 0) return items;
+  const autonomous = await newWordCandidates(tx, userId, limit, items.map(({ wordId }) => wordId));
+  return [...items, ...autonomous.map(({ id: wordId }, index) => ({ wordId, position: items.length + index }))];
 }
 
 async function activeSession(tx: Prisma.TransactionClient, userId: string, kind: StudyKind, now: Date, expectedSessionId?: string) {
@@ -54,7 +66,7 @@ async function activeSession(tx: Prisma.TransactionClient, userId: string, kind:
   const { learnCapacity, reviewCapacity } = await readStudyCapacities(userId, tx);
   const items = kind === "REVIEW"
     ? (await reviewCandidates(tx, userId, now, reviewCapacity)).map(({ id: wordId }, position) => ({ wordId, position }))
-    : await newLearnItems(tx, userId, now, learnCapacity);
+    : await newLearnItems(tx, userId, now, learnCapacity, "unplanned");
   if (!items.length) return null;
   return tx.studySession.create({
     data: { userId, kind, items: { create: items } },

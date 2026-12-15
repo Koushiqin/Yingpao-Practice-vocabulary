@@ -62,7 +62,7 @@ function StudyContent({ card }: { card: RoundStudyCard }) {
   );
 }
 
-export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; legacyEndpoint: string }) {
+export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: string; legacyEndpoint: string; demo: boolean }) {
   const router = useRouter();
   const [state, setState] = useState<LearnRoundState>();
   const [pending, setPending] = useState(true);
@@ -115,6 +115,9 @@ export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; leg
   const active = state && state.phase !== "empty" ? state : null;
   const cursor = active && { sessionId: active.sessionId, round: active.round, revision: active.revision };
   const ref = state?.phase === "test" ? { questionId: state.card.questionId, submissionId: state.card.submissionId } : null;
+  const plan = state?.dailyPlan;
+  const showPlanResult = state?.phase === "empty" || state?.phase === "complete";
+  const unplannedDemo = demo && plan?.status === "no-plan";
 
   return (
     <section className="book-card study-sheet" aria-busy={pending} data-session-id={active?.sessionId}>
@@ -124,9 +127,21 @@ export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; leg
           <span>今日已学 {active.todayLearned}</span>
         </p>
       )}
+      {plan && plan.autonomousGoal !== null && (
+        <p>每日新词目标 <strong>{plan.autonomousPassed} / {plan.autonomousGoal}</strong> 个词</p>
+      )}
       <div className="study-step">
         {!state && pending && <p role="status">正在载入学习进度…</p>}
-        {state?.phase === "empty" && <h2>暂无待学新词</h2>}
+        {showPlanResult && plan?.status === "complete" && <h2>今日学习完成</h2>}
+        {showPlanResult && plan?.status === "no-plan" && !unplannedDemo && <h2>今日无学习计划</h2>}
+        {showPlanResult && plan?.status === "insufficient" && <h2>自主词不足</h2>}
+        {state?.phase === "empty" && (unplannedDemo || plan?.status === "pending") && <h2>暂无待学新词</h2>}
+        {showPlanResult && plan?.canContinueAutonomous && !unplannedDemo && (
+          <button type="button" className="button" disabled={disabled}
+            onClick={() => send(cursor ? { action: "continue-autonomous", ...cursor } : { action: "continue-autonomous" })}>
+            继续自主学习
+          </button>
+        )}
         {state?.phase === "study" && cursor && (
           <>
             <p>学习 {state.position} / {state.roundTotal}</p>
@@ -184,8 +199,10 @@ export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; leg
         {state?.phase === "complete" && cursor && (
           <>
             <h2>本组完成</h2>
-            <button type="button" className="button" disabled={disabled}
-              onClick={() => send({ action: "next-group", ...cursor })}>再学一组</button>
+            {(plan?.status === "pending" || unplannedDemo) && (
+              <button type="button" className="button" disabled={disabled}
+                onClick={() => send({ action: "next-group", ...cursor })}>再学一组</button>
+            )}
           </>
         )}
         {error && (
@@ -194,7 +211,7 @@ export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; leg
             <button type="button" disabled={disabled} onClick={() => send({ action: "resume" })}>重新读取进度</button>
           </div>
         )}
-        {active
+        {active && state?.phase !== "complete"
           ? <button type="button" disabled={leaving} onClick={() => void saveAndReturn()}>保存进度并返回</button>
           : <Link href={routes.home}>返回首页</Link>}
       </div>

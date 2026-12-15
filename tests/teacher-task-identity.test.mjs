@@ -51,12 +51,15 @@ test("教师任务接入使用的学生身份隔离", async t => {
     await db.enabledBook.createMany({ data: [alice, bob].map(({ userId }) => ({ userId, bookId: book.id })) });
     await db.studySettings.createMany({ data: [alice, bob].map(({ userId }) => ({ userId, learnCapacity: 1 })) });
 
-    const open = async hostId => {
-      const response = await asStudent(hostId, () => post(rounds, resume));
+    const open = async (hostId, action = resume) => {
+      const response = await asStudent(hostId, () => post(rounds, action));
       assert.equal(response.status, 200);
       return response.json();
     };
-    const [aliceGroup, bobGroup] = await Promise.all([open("host-alice"), open("host-bob")]);
+    const startAutonomous = { action: "continue-autonomous" };
+    const [aliceGroup, bobGroup] = await Promise.all([
+      open("host-alice", startAutonomous), open("host-bob", startAutonomous),
+    ]);
     assert.equal(aliceGroup.phase, "study");
     assert.equal(bobGroup.phase, "study");
     assert.notEqual(aliceGroup.sessionId, bobGroup.sessionId);

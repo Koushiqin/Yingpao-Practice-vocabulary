@@ -7,8 +7,9 @@ function actionFrom(value: unknown): LearnRoundAction | null {
   if (!value || typeof value !== "object" || !("action" in value)) return null;
   const { action } = value;
   if (action === "resume") return { action };
+  if (action === "continue-autonomous" && !("sessionId" in value)) return { action };
 
-  if (action === "visit" || action === "start-test" || action === "continue" || action === "next-group") {
+  if (action === "visit" || action === "start-test" || action === "continue" || action === "next-group" || action === "continue-autonomous") {
     if (!("sessionId" in value) || typeof value.sessionId !== "string" || !value.sessionId
       || !("round" in value) || typeof value.round !== "number" || !Number.isSafeInteger(value.round) || value.round < 1
       || !("revision" in value) || typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0) {

@@ -1,9 +1,10 @@
 import Link from "next/link";
+import { db } from "../lib/db";
 import { countLearnedToday } from "../lib/learning";
 import { reviewEmptyMessage } from "../lib/learning-contract";
 import { reviewSummary } from "../lib/review";
 import { routes } from "../lib/routes";
-import { countLearningStreak, readDailyGoal } from "../lib/statistics";
+import { countLearningStreak, readDailyLearningPlan } from "../lib/statistics";
 import { requirePageStudent } from "../lib/student-identity";
 
 export const dynamic = "force-dynamic";
@@ -11,12 +12,13 @@ export const dynamic = "force-dynamic";
 export default async function HomePage() {
   const { userId } = await requirePageStudent();
   const now = new Date();
-  const [todayLearned, { pending, todayReviewed }, dailyGoal, streak] = await Promise.all([
+  const [todayLearned, { pending, todayReviewed }, plan, streak] = await Promise.all([
     countLearnedToday(userId, undefined, now),
     reviewSummary(userId, now),
-    readDailyGoal(userId),
+    readDailyLearningPlan(db, userId, now),
     countLearningStreak(userId, now),
   ]);
+  const { autonomousGoal: dailyGoal, autonomousPassed } = plan;
   return (
     <section className="intro" aria-labelledby="page-title">
       <h1 id="page-title">备考词书</h1>
@@ -28,8 +30,8 @@ export default async function HomePage() {
       {dailyGoal === null ? (
         <p><Link href={routes.settings}>设置每日新词目标</Link></p>
       ) : (
-        <p>每日新词目标 <strong>{todayLearned} / {dailyGoal}</strong> 个词
-          {todayLearned >= dailyGoal && " · 今日新词目标已完成"}
+        <p>每日新词目标 <strong>{autonomousPassed} / {dailyGoal}</strong> 个词
+          {autonomousPassed >= dailyGoal && " · 今日新词目标已完成"}
         </p>
       )}
       {pending === 0 && <p>{reviewEmptyMessage(todayReviewed > 0)}</p>}
