@@ -103,6 +103,71 @@ function transport(origin) {
   };
 }
 
+async function verifyLostAnswerResponse({ workspace, database }, browser, { page, post, sync, round, switchStudent }) {
+  browser.setScenario("首题已保存但浏览器丢失响应");
+  await writeFile(join(workspace, "acceptance-clock"), start);
+  await sync({ ...task, taskId: "acceptance-lost-response", studentIds: [ids.bob] });
+  await post("/api/sessions", { action: "capacity", kind: "LEARN", capacity: 2 }, "bob");
+  await switchStudent("bob");
+  await browser.navigate("/learn");
+  const readRound = () => round(undefined, "bob");
+  await browseAndStartRound(browser, readRound);
+  const first = await readRound();
+  assert.equal(first.roundTotal, 2);
+  const { card } = first;
+  const answerLabel = card.mode === "choice" ? meanings[card.spelling] : "想起来了";
+  if (card.mode === "self-assessment") {
+    await browser.click("揭晓释义");
+    await browser.visible(meanings[card.spelling]);
+  }
+
+  const lostResponse = "验收：答题响应丢失";
+  await browser.evaluate(({ questionId, submissionId }, message) => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await send(input, init);
+      if (typeof input !== "string" || new URL(input, location.href).pathname !== "/api/learn/rounds"
+        || init?.method !== "POST") return response;
+      const body = JSON.parse(init.body);
+      if (body.questionId !== questionId || body.submissionId !== submissionId
+        || !["answer", "self-assess"].includes(body.action)) return response;
+      if (!response.ok) return response;
+      await response.json();
+      window.fetch = send;
+      throw new TypeError(message);
+    };
+  }, refs(card), lostResponse);
+  await browser.click(answerLabel);
+  await browser.visible(lostResponse);
+  await browser.visible("测试 1 / 2");
+  assert.equal(await browser.evaluate(() => document.querySelector(".study-spelling")?.textContent), card.spelling);
+
+  const second = await readRound();
+  assert.equal(second.phase, "test");
+  assert.equal(second.position, 2);
+  assert.notEqual(second.card.questionId, card.questionId);
+  assert.match(await page("/teacher-tasks", "bob"), /1 \/ 2 词，剩余 1 词/);
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    const schedule = db.prepare(`
+      SELECT "dueOn", "stage", "pendingRetest" FROM "WordProgress"
+      WHERE "wordId" = ? AND "userId" = (SELECT "id" FROM "User" WHERE "hostStudentId" = ?)
+    `);
+    const beforeRetry = schedule.get(card.wordId, ids.bob);
+    assert.equal(beforeRetry?.dueOn, "2026-12-12");
+    await browser.click(answerLabel);
+    await browser.visible("测试 2 / 2");
+    assert.equal(await browser.evaluate(() => document.querySelector(".study-spelling")?.textContent), second.card.spelling);
+    assert.equal(await browser.evaluate(() => document.querySelector("[role=alert]")?.textContent ?? null), null);
+    assert.deepEqual(await readRound(), second);
+    assert.match(await page("/teacher-tasks", "bob"), /1 \/ 2 词，剩余 1 词/);
+    assert.deepEqual(schedule.get(card.wordId, ids.bob), beforeRetry);
+  } finally {
+    db.close();
+  }
+  console.log("答题响应丢失恢复通过：重提第一题恢复到第二题，教师任务进度与复习排期各结算一次。");
+}
+
 async function verifyFlow({ origin, workspace, database }, browser) {
   const { request, page, post, sync } = transport(origin);
   const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
@@ -213,6 +278,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await browser.visible("学新词");
     await browser.navigate("/learn");
     await browser.visible("今日学习完成");
+    await verifyLostAnswerResponse({ workspace, database }, browser, { page, post, sync, round, switchStudent });
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }
