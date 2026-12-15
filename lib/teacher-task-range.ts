@@ -28,14 +28,6 @@ export function taskDeadline(startDay: string, wordCount: number, plannedDays: n
   return last.toISOString().slice(0, 10);
 }
 
-export function taskSchedule(startDay: string, wordCount: number, plannedDays: number): { deadline: string; quotas: number[] } {
-  const deadline = taskDeadline(startDay, wordCount, plannedDays);
-  const base = Math.floor(wordCount / plannedDays);
-  const extra = wordCount % plannedDays;
-  const quotas = Array.from({ length: plannedDays }, (_, day) => base + Number(day < extra));
-  return { deadline, quotas };
-}
-
 export function taskQuotaOn(task: { startDay: string; wordCount: number; plannedDays: number }, day: string) {
   const { startDay, wordCount, plannedDays } = task;
   const index = (Date.parse(day) - Date.parse(startDay)) / millisecondsPerDay;

@@ -58,12 +58,9 @@ test("宿主授权发布和学生首次接收", async t => {
       } });
     }
 
-    const { resolveTaskRange, taskSchedule } = await import("../lib/teacher-task-range.ts");
+    const { resolveTaskRange } = await import("../lib/teacher-task-range.ts");
     const range = await db.$transaction(tx => resolveTaskRange(tx, input));
     assert.deepEqual(range.wordIds, orderedIds.slice(1, 101));
-    assert.deepEqual(taskSchedule("2099-12-15", 103, 10), {
-      deadline: "2099-12-24", quotas: [11, 11, 11, 10, 10, 10, 10, 10, 10, 10],
-    });
     const edge = { ...input, taskId: "corrected", version: "one-hundred", startPosition: 95, plannedDays: 5,
       studentIds: ["corrected-student"] };
     const outOfBounds = await publish({ ...edge, wordCount: 10 });

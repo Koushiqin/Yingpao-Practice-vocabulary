@@ -12,6 +12,13 @@ const pendingBatchWords = {
   select: { wordId: true },
 } satisfies Prisma.TeacherTaskBatchWordFindManyArgs;
 
+export function blockingTeacherBatches(today: string): Prisma.TeacherTaskBatchWhereInput {
+  return { OR: [
+    { day: today },
+    { day: { lt: today }, words: { some: pendingBatchWords.where } },
+  ] };
+}
+
 export async function getTeacherCardsForNewGroup(
   tx: Prisma.TransactionClient, userId: string, now: Date,
 ): Promise<Array<{ wordId: string; batchIds: string[] }>> {
@@ -33,10 +40,7 @@ export async function getTeacherCardsForNewGroup(
 
   for (const task of tasks) {
     const existing = await tx.teacherTaskBatch.findFirst({
-      where: {
-        taskId: task.id, userId, day: { lte: day },
-        OR: [{ day }, { words: { some: { pass: null } } }],
-      },
+      where: { taskId: task.id, userId, ...blockingTeacherBatches(day) },
       orderBy: { day: "asc" },
       include: { words: pendingBatchWords },
     });

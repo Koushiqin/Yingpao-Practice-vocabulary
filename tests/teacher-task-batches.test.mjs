@@ -129,6 +129,27 @@ test("教师任务按上海学习日独立生成和结算批次", async t => {
     assert.deepEqual(await finish(student, await open(student)), ["w4", "w3", "w2", "w1"]);
   });
 
+  await t.test("103 词按 10 个上海学习日分批，任务页计划与实际开组一致", async t => {
+    const student = "on-schedule";
+    t.mock.timers.enable({ apis: ["Date"], now: time("2026-12-10", "16:01:00") });
+    await publish(student, "on-schedule", { wordCount: 103, plannedDays: 10 });
+    const quotas = [11, 11, 11, 10, 10, 10, 10, 10, 10, 10];
+    const passed = [];
+    for (const [index, quota] of quotas.entries()) {
+      at(t, "2026-12-" + (10 + index), "16:01:00");
+      assert.match(await page(student), new RegExp(`今日计划 ${quota} 词，尚未开始`));
+      const group = await open(student);
+      assert.equal(group.total, quota);
+      const words = await finish(student, group);
+      assert.equal(words.length, quota);
+      passed.push(...words);
+      assert.match(await page(student), new RegExp(`${quota} / ${quota} 词，已完成`));
+      assert.equal((await open(student)).card, null, "当天已完成的批次阻塞再次开组");
+    }
+    assert.deepEqual(passed, catalog.map(word => word.id));
+    assert.match(await page(student), /103 \/ 103 词，剩余 0 词/);
+  });
+
   await t.test("缺席不累加配额，截止后按末日配额补完", async t => {
     const student = "late";
     t.mock.timers.enable({ apis: ["Date"], now: time("2026-12-11") });
@@ -140,13 +161,16 @@ test("教师任务按上海学习日独立生成和结算批次", async t => {
       assert.match(await page("even"), /今日计划 10 词，尚未开始/);
       assert.match(await page(student), day < 14
         ? /今日计划 11 词，尚未开始/ : /今日计划 10 词，尚未开始/);
-      if (day >= 13) {
-        const group = await open(student);
-        assert.equal(group.total, day === 13 ? 11 : 10);
-        if (day === 13) assert.equal(group.card.wordId, "w1");
-        await finish(student, group);
+      if (day < 13) {
+        assert.doesNotMatch(await page(student), /今日批次<\/dt><dd>\d+ \/ \d+ 词/);
+        continue;
       }
+      const group = await open(student);
+      assert.equal(group.total, day === 13 ? 11 : 10);
+      if (day === 13) assert.equal(group.card.wordId, "w1");
+      await finish(student, group);
     }
+    assert.match(await page(student), /81 \/ 103 词，剩余 22 词/);
     for (const [day, count] of [[21, 10], [22, 10], [23, 2]]) {
       at(t, "2026-12-" + day);
       const view = await page(student);
@@ -157,7 +181,9 @@ test("教师任务按上海学习日独立生成和结算批次", async t => {
       assert.equal(group.total, count);
       await finish(student, group);
     }
-    assert.match(await page(student), /103 \/ 103 词，剩余 0 词/);
+    const completed = await page(student);
+    assert.match(completed, /103 \/ 103 词，剩余 0 词/);
+    assert.match(completed, /datetime="2026-12-20"/i);
     assert.equal((await open(student)).card, null);
   });
 });

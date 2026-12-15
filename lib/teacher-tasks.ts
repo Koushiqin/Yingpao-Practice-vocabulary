@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { db } from "./db";
 import { learningDay, shanghaiTimeZone } from "./learning-day";
 import { resolveOrCreateStudent } from "./student-identity";
-import { teacherTaskOrder } from "./teacher-task-batches";
+import { blockingTeacherBatches, teacherTaskOrder } from "./teacher-task-batches";
 import { InvalidTeacherTaskError, isTaskCalendarDay, isTaskCount, resolveTaskRange, taskDeadline, taskQuotaOn } from "./teacher-task-range";
 
 export type TeacherTaskInput = {
@@ -93,6 +93,7 @@ export async function listStudentTeacherTasks(userId: string, now: Date): Promis
 export async function readTeacherDay(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<TeacherDay> {
   const today = learningDay(now, 0, shanghaiTimeZone);
   const startOfToday = new Date(today + "T00:00:00+08:00");
+  const blockingBatches = blockingTeacherBatches(today);
   const tasks = await tx.teacherTask.findMany({
     where: { recipients: { some: { userId } } },
     orderBy: teacherTaskOrder,
@@ -103,13 +104,11 @@ export async function readTeacherDay(tx: Prisma.TransactionClient, userId: strin
       recipients: {
         where: { userId },
         select: {
-          _count: { select: { passes: true } },
+          _count: { select: { passes: true, batches: { where: blockingBatches } } },
           batches: {
             where: { OR: [
-              { day: today },
-              { day: { lt: today }, words: { some: { OR: [
-                { pass: null }, { pass: { answeredAt: { gte: startOfToday, lte: now } } },
-              ] } } },
+              blockingBatches,
+              { day: { lt: today }, words: { some: { pass: { answeredAt: { gte: startOfToday, lte: now } } } } },
             ] },
             orderBy: { day: "asc" },
             select: {
@@ -130,7 +129,7 @@ export async function readTeacherDay(tx: Prisma.TransactionClient, userId: strin
     const olderBatches = batches.filter(({ day }) => day < today);
     const passedCount = recipient._count.passes;
     const remainingCount = task.wordCount - passedCount;
-    const todayPlanned = batch || olderBatches.some(({ remaining }) => remaining > 0) ? 0
+    const todayPlanned = recipient._count.batches > 0 ? 0
       : Math.min(remainingCount, taskQuotaOn({ ...task, plannedDays }, today));
     return {
       taskId: id, bookTitle: bookVersion.bookTitle, ...task, hasStarted: task.startDay <= today,
