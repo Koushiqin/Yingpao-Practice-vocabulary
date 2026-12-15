@@ -1,7 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { bookPageNumber } from "./books";
 import { db } from "./db";
-import { demoUserId } from "./demo-account";
 
 const pageSize = 10;
 const systemMembership = Prisma.sql`
@@ -14,9 +13,9 @@ const systemMembership = Prisma.sql`
 
 type SystemWord = { id: string; spelling: string; meaning: string; inBook?: boolean };
 
-export async function searchSystemWords(params: URLSearchParams, bookId?: string) {
+export async function searchSystemWords(userId: string, params: URLSearchParams, bookId?: string) {
   if (bookId && !await db.book.findFirst({
-    where: { id: bookId, ownerId: demoUserId, kind: "CUSTOM" }, select: { id: true },
+    where: { id: bookId, ownerId: userId, kind: "CUSTOM" }, select: { id: true },
   })) return null;
   const query = params.get("q")?.trim();
   const page = bookPageNumber(params.get("page"));
@@ -39,10 +38,10 @@ export async function searchSystemWords(params: URLSearchParams, bookId?: string
   };
 }
 
-export function addSystemWord(bookId: string, wordId: string) {
+export function addSystemWord(userId: string, bookId: string, wordId: string) {
   const eligiblePair = Prisma.sql`
     FROM "Book" AS book CROSS JOIN "Word" AS word
-    WHERE book."id" = ${bookId} AND book."ownerId" = ${demoUserId} AND book."kind" = 'CUSTOM'
+    WHERE book."id" = ${bookId} AND book."ownerId" = ${userId} AND book."kind" = 'CUSTOM'
       AND word."id" = ${wordId} AND ${systemMembership}
   `;
   return db.$transaction(async (tx) => {

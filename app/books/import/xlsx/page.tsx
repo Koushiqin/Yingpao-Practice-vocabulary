@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { requirePageStudent } from "../../../../lib/student-identity";
 import { maxWordsPerUnit, xlsxHeaders } from "../../../../lib/xlsx-preview-contract";
 import { xlsxConfirmLimit, xlsxPreviewLimits } from "../../../../lib/xlsx-preview-limits";
 import styles from "../import.module.css";
@@ -8,7 +9,8 @@ import { XlsxPreviewForm } from "./xlsx-preview-form";
 export const metadata: Metadata = { title: "上传 Excel 文档" };
 export const dynamic = "force-dynamic";
 
-export default function XlsxUploadPage() {
+export default async function XlsxUploadPage() {
+  await requirePageStudent();
   const basePath = process.env.VOCAB_BASE_PATH ?? "";
   return (
     <>

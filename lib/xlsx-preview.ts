@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db } from "./db";
 import { matchPreviewRows } from "./xlsx-match";
-import { demoUserId } from "./demo-account";
 import { ImportError } from "./import-error";
 import { pairXlsxExamples } from "./xlsx-examples";
 import { maxWordsPerUnit, xlsxHeaders, type XlsxPreview, type XlsxPreviewRow } from "./xlsx-preview-contract";
@@ -72,7 +71,7 @@ function titleFromRequest(request: Request) {
   return name.slice(0, -5);
 }
 
-export async function createXlsxPreview(request: Request, timing?: XlsxTiming): Promise<XlsxPreview> {
+export async function createXlsxPreview(userId: string, request: Request, timing?: XlsxTiming): Promise<XlsxPreview> {
   const title = titleFromRequest(request);
   const limits = xlsxPreviewLimits();
   const startRead = performance.now();
@@ -84,7 +83,7 @@ export async function createXlsxPreview(request: Request, timing?: XlsxTiming): 
 
   const previewId = randomUUID();
   const startWrite = performance.now();
-  await db.xlsxImportPreview.create({ data: { id: previewId, userId: demoUserId, title, units } });
+  await db.xlsxImportPreview.create({ data: { id: previewId, userId, title, units } });
   timing?.("preview_write", performance.now() - startWrite);
   const filled = await matchPreviewRows(units.flatMap(unit => unit.rows));
   let offset = 0;

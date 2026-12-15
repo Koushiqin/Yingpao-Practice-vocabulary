@@ -1,27 +1,40 @@
 import { addSystemWord, searchSystemWords } from "../../../lib/words";
 import { editCustomMeaning } from "../../../lib/word-maintenance";
+import { withStudent } from "../../../lib/student-identity";
 import { LearningError } from "../../../lib/sessions";
 
-export async function GET(request: Request) {
+export function GET(request: Request) {
+  return withStudent(request, userId => getWordRequest(request, userId));
+}
+
+async function getWordRequest(request: Request, userId: string) {
   const params = new URL(request.url).searchParams;
   const bookId = params.get("bookId")?.trim();
   if (bookId === "") return Response.json({ error: "请选择自建词书。" }, { status: 400 });
-  const result = await searchSystemWords(params, bookId);
+  const result = await searchSystemWords(userId, params, bookId);
   if (!result) return Response.json({ error: "找不到自建词书。" }, { status: 404 });
   return Response.json(result);
 }
 
-export async function POST(request: Request) {
+export function POST(request: Request) {
+  return withStudent(request, userId => postWordRequest(request, userId));
+}
+
+async function postWordRequest(request: Request, userId: string) {
   const data = await request.json().catch(() => null);
   if (typeof data?.bookId !== "string" || !data.bookId || typeof data.wordId !== "string" || !data.wordId) {
     return Response.json({ error: "请选择自建词书和系统词条。" }, { status: 400 });
   }
-  const result = await addSystemWord(data.bookId, data.wordId);
+  const result = await addSystemWord(userId, data.bookId, data.wordId);
   if (!result) return Response.json({ error: "找不到自建词书或系统词条。" }, { status: 404 });
   return Response.json(result, { status: result.added ? 201 : 200 });
 }
 
-export async function PATCH(request: Request) {
+export function PATCH(request: Request) {
+  return withStudent(request, userId => patchWordRequest(request, userId));
+}
+
+async function patchWordRequest(request: Request, userId: string) {
   const data = await request.json().catch(() => null);
   if (typeof data?.wordId !== "string" || !data.wordId) {
     return Response.json({ error: "请选择词条并输入释义。" }, { status: 400 });
@@ -36,7 +49,7 @@ export async function PATCH(request: Request) {
     return Response.json({ error: "请选择词条并输入释义。" }, { status: 400 });
   }
   try {
-    return Response.json(await editCustomMeaning(data.wordId, bilingual
+    return Response.json(await editCustomMeaning(userId, data.wordId, bilingual
       ? { meaningZh: meaningZh.trim() || null, meaningEn: meaningEn.trim() || null }
       : meaning.trim()));
   } catch (error) {

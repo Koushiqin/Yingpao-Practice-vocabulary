@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { listDemoBooks } from "../../lib/books";
+import { listBooks } from "../../lib/books";
+import { requirePageStudent } from "../../lib/student-identity";
 import { CreateBookDialog } from "./create-book-dialog";
 import styles from "./book-list.module.css";
 
@@ -13,7 +14,8 @@ export default async function BooksPage({
   const { q } = await searchParams;
   const query = (Array.isArray(q) ? q[0] : q)?.trim() ?? "";
   const basePath = process.env.VOCAB_BASE_PATH ?? "";
-  const books = await listDemoBooks(query);
+  const { userId } = await requirePageStudent();
+  const books = await listBooks(userId, query);
 
   return (
     <>

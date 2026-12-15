@@ -1,6 +1,7 @@
 ﻿import Link from "next/link";
 import { notFound } from "next/navigation";
-import { bookPageNumber, getDemoBook, getDemoBookUnits } from "../../../lib/books";
+import { bookPageNumber, getBook, getBookUnits } from "../../../lib/books";
+import { requirePageStudent } from "../../../lib/student-identity";
 import { readExamples } from "../../../lib/questions";
 import { MeaningEditor } from "../../learned/meaning-editor";
 import { BookDetailControls } from "../book-detail-controls";
@@ -14,15 +15,16 @@ type Props = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{ page?: string | string[] }>;
 };
-type DetailWord = Awaited<ReturnType<typeof getDemoBookUnits>>[number]["members"][number]["word"];
+type DetailWord = Awaited<ReturnType<typeof getBookUnits>>[number]["members"][number]["word"];
 
 export default async function BookPage({ params, searchParams }: Props) {
   const { id } = await params;
   const { page: pageParam } = await searchParams;
   const page = bookPageNumber(typeof pageParam === "string" ? pageParam : undefined);
-  const book = await getDemoBook(id, page, { ungroupedOnly: true, includeWordContent: true });
+  const { userId } = await requirePageStudent();
+  const book = await getBook(userId, id, page, { ungroupedOnly: true, includeWordContent: true });
   if (!book || page > book.pageCount) notFound();
-  const units = page === 1 ? await getDemoBookUnits(id) : [];
+  const units = page === 1 ? await getBookUnits(userId, id) : [];
   const basePath = process.env.VOCAB_BASE_PATH ?? "";
   const endpoint = basePath + "/api/books";
   const wordsEndpoint = basePath + "/api/words";

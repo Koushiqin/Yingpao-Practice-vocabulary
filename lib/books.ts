@@ -1,22 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { customWordPrefix, newCustomWordId, sameWordContent, wordContentFields } from "./custom-word";
-import { demoUserId } from "./demo-account";
 import { db } from "./db";
 
-const visibleBook = { OR: [{ kind: "SYSTEM" as const }, { ownerId: demoUserId }] };
+const visibleBook = (userId: string) => ({ OR: [{ kind: "SYSTEM" as const }, { kind: "CUSTOM" as const, ownerId: userId }] });
 const wordSummary = { id: true, spelling: true, meaning: true } as const;
-const enabledByDemo = { where: { userId: demoUserId }, select: { userId: true } };
+const enabledByStudent = (userId: string) => ({ where: { userId }, select: { userId: true } });
 
-export async function listDemoBooks(query?: string) {
+export async function listBooks(userId: string, query?: string) {
   const title = query?.trim() ?? "";
   const books = await db.book.findMany({
-    where: title ? { ...visibleBook, title: { contains: title } } : visibleBook,
+    where: { ...visibleBook(userId), ...(title && { title: { contains: title } }) },
     orderBy: [{ kind: "desc" }, { id: "asc" }],
     select: {
       id: true,
       title: true,
       kind: true,
-      enabled: enabledByDemo,
+      enabled: enabledByStudent(userId),
       _count: { select: { members: true } },
       members: {
         take: 4,
@@ -34,7 +33,8 @@ export async function listDemoBooks(query?: string) {
   return books.filter(book => foldAsciiCase(book.title).includes(needle));
 }
 
-export async function getDemoBook(
+export async function getBook(
+  userId: string,
   id: string,
   page = 1,
   { ungroupedOnly = false, includeMeanings = false, includeWordContent = false }:
@@ -43,12 +43,12 @@ export async function getDemoBook(
   const pageSize = 40;
   const memberFilter = ungroupedOnly ? { unitMembers: { none: {} } } : {};
   const book = await db.book.findFirst({
-    where: { id, ...visibleBook },
+    where: { id, ...visibleBook(userId) },
     select: {
       id: true,
       title: true,
       kind: true,
-      enabled: enabledByDemo,
+      enabled: enabledByStudent(userId),
       _count: { select: { members: { where: memberFilter } } },
       members: {
         skip: (page - 1) * pageSize,
@@ -72,9 +72,9 @@ export async function getDemoBook(
   };
 }
 
-export async function getDemoBookUnits(bookId: string) {
+export async function getBookUnits(userId: string, bookId: string) {
   const units = await db.bookUnit.findMany({
-    where: { bookId, book: visibleBook },
+    where: { bookId, book: visibleBook(userId) },
     orderBy: { position: "asc" },
     select: { id: true, name: true, members: {
       orderBy: { position: "asc" },
@@ -89,26 +89,26 @@ export function bookPageNumber(value: string | null | undefined) {
   return Number.isSafeInteger(page) && page > 0 && page <= 50_000_000 ? page : 1;
 }
 
-export function createDemoBook(title: string) {
+export function createBook(userId: string, title: string) {
   return db.book.create({
-    data: { id: randomUUID(), title, kind: "CUSTOM", ownerId: demoUserId },
+    data: { id: randomUUID(), title, kind: "CUSTOM", ownerId: userId },
     select: { id: true },
   });
 }
 
-export async function renameDemoBook(bookId: string, title: string) {
+export async function renameBook(userId: string, bookId: string, title: string) {
   const [book] = await db.book.updateManyAndReturn({
-    where: { id: bookId, kind: "CUSTOM", ownerId: demoUserId },
+    where: { id: bookId, kind: "CUSTOM", ownerId: userId },
     data: { title },
     select: { id: true, title: true },
   });
   return book ?? null;
 }
 
-export async function setDemoBookEnabled(bookId: string, enabled: boolean) {
-  const book = await db.book.findFirst({ where: { id: bookId, ...visibleBook }, select: { id: true } });
+export async function setBookEnabled(userId: string, bookId: string, enabled: boolean) {
+  const book = await db.book.findFirst({ where: { id: bookId, ...visibleBook(userId) }, select: { id: true } });
   if (!book) return null;
-  const key = { userId: demoUserId, bookId };
+  const key = { userId, bookId };
   if (enabled) {
     await db.enabledBook.upsert({ where: { userId_bookId: key }, create: key, update: {} });
   } else {
@@ -117,14 +117,14 @@ export async function setDemoBookEnabled(bookId: string, enabled: boolean) {
   return { enabled };
 }
 
-export function addDemoBookWord(bookId: string, content: {
+export function addBookWord(userId: string, bookId: string, content: {
   spelling: string; meaning: string; meaningZh: string | null; meaningEn: string | null;
 }) {
   return db.$transaction(async (tx) => {
     // Acquire the SQLite write lock before checking for a duplicate.
     const count = await tx.$executeRaw`
       UPDATE "Book" SET "title" = "title"
-      WHERE "id" = ${bookId} AND "kind" = 'CUSTOM' AND "ownerId" = ${demoUserId}
+      WHERE "id" = ${bookId} AND "kind" = 'CUSTOM' AND "ownerId" = ${userId}
     `;
     if (count === 0) return null;
 

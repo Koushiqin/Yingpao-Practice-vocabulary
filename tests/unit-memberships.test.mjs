@@ -10,7 +10,7 @@ process.env.DATABASE_URL = "file:" + join(directory, "test.db").replaceAll("\\",
 const books = await import("../app/api/books/route.ts");
 const learn = await import("../app/api/learn/route.ts");
 const words = await import("../app/api/words/route.ts");
-const { getDemoBook } = await import("../lib/books.ts");
+const { getBook } = await import("../lib/books.ts");
 const { db } = await import("../lib/db.ts");
 test.before(() => {
   execFileSync(process.execPath, ["scripts/migrate.mjs"]);
@@ -71,12 +71,12 @@ test("未分单元仅列出整书内未分组的词，支持手录、系统词�
     assert.ok(word.meaningZh);
     assert.ok(word.meaningEn);
   }
-  const withMeanings = await getDemoBook(bookId, 1, { ungroupedOnly: true, includeMeanings: true });
+  const withMeanings = await getBook("demo", bookId, 1, { ungroupedOnly: true, includeMeanings: true });
   assert.deepEqual(withMeanings.members.map(({ word }) => word.spelling), ["manual", "predict"]);
   const manualWithMeanings = withMeanings.members.find(({ word }) => word.id === manual.id).word;
   assert.equal(manualWithMeanings.meaningEn, "by hand");
   assert.equal(manualWithMeanings.meaningZh, null);
-  const rich = await getDemoBook(bookId, 1, { ungroupedOnly: true, includeWordContent: true });
+  const rich = await getBook("demo", bookId, 1, { ungroupedOnly: true, includeWordContent: true });
   const systemWord = rich.members.find(({ word }) => word.id === system.wordId).word;
   assert.deepEqual(Object.keys(systemWord).sort(), ["examples", "id", "meaning", "meaningEn", "meaningZh", "phoneticUk", "phoneticUs", "spelling"]);
   assert.equal(rich.members.find(({ word }) => word.id === manual.id).word.meaningEn, "by hand");

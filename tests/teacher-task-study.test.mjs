@@ -186,19 +186,19 @@ test("学生按老师发布的词书快照学习", async t => {
 
   await t.test("移除自主词书中的同一词，正在学习的教师卡仍可继续", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: at });
-    const id = "configured-demo-fixture";
-    await db.user.create({ data: { id: "demo", hostStudentId: id, displayName: "演示" } });
+    const id = "teacher-and-personal-source";
+    const { userId } = await owner(id);
     const personalBook = "personal-source";
     await db.book.create({ data: {
-      id: personalBook, title: "自主词书", kind: "CUSTOM", ownerId: "demo",
+      id: personalBook, title: "自主词书", kind: "CUSTOM", ownerId: userId,
       members: { create: { wordId: words[0].id } },
-      enabled: { create: { userId: "demo" } },
+      enabled: { create: { userId } },
     } });
     await publish(id, { wordCount: 1 });
     const group = await open(id);
     assert.equal(group.card.wordId, words[0].id);
     const { DELETE } = await import("../app/api/books/route.ts");
-    const response = await DELETE(new Request("http://localhost/api/books?id=" + personalBook, { method: "DELETE" }));
+    const response = await as(id, () => DELETE(new Request("http://localhost/api/books?id=" + personalBook, { method: "DELETE" })));
     assert.equal(response.status, 200);
     assert.deepEqual(await open(id), group);
     const tested = await step(id, group, "start-test");

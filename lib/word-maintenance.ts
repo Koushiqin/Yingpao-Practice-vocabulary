@@ -1,21 +1,20 @@
 import { customWordPrefix, sameWordContent, wordContentFields } from "./custom-word";
-import { demoUserId } from "./demo-account";
 import { updateRoundAfterRemoval } from "./learn-rounds";
 import { primaryMeaning, questionContent, questionOptions, readOptions } from "./questions";
 import { inStudyTransaction, LearningError } from "./sessions";
 
-const ownedBook = { ownerId: demoUserId, kind: "CUSTOM" as const };
+const ownedBook = (userId: string) => ({ ownerId: userId, kind: "CUSTOM" as const });
 
 type BilingualMeanings = { meaningZh: string | null; meaningEn: string | null };
 
-export function editCustomMeaning(wordId: string, change: string | BilingualMeanings) {
-  return inStudyTransaction(demoUserId, async (tx) => {
+export function editCustomMeaning(userId: string, wordId: string, change: string | BilingualMeanings) {
+  return inStudyTransaction(userId, async (tx) => {
     const word = await tx.word.findFirst({
       where: {
         id: { equals: wordId, startsWith: customWordPrefix },
         OR: [
-          { memberships: { some: { book: ownedBook } } },
-          { memberships: { none: {} }, progress: { some: { userId: demoUserId } } },
+          { memberships: { some: {}, every: { book: ownedBook(userId) } } },
+          { memberships: { none: {} }, progress: { some: { userId }, every: { userId } } },
         ],
       },
       include: { memberships: { select: { bookId: true } } },
@@ -33,7 +32,7 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
     const matches = await tx.word.findMany({
       where: {
         id: { not: wordId, startsWith: customWordPrefix },
-        memberships: { some: { bookId: { in: word.memberships.map(({ bookId }) => bookId) }, book: ownedBook } },
+        memberships: { some: { bookId: { in: word.memberships.map(({ bookId }) => bookId) }, book: ownedBook(userId) } },
       },
       select: wordContentFields,
     });
@@ -54,7 +53,7 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
       where: {
         meaningVersion: word.meaningVersion,
         submission: null,
-        item: { wordId, completed: false, skipped: false, session: { userId: demoUserId, active: true } },
+        item: { wordId, completed: false, skipped: false, session: { userId, active: true } },
       },
       select: { itemId: true, options: true, roundMember: { select: { sessionId: true, round: true } } },
     });
@@ -62,7 +61,7 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
       const selfAssessment = readOptions(options).length === 0;
       if (roundMember) {
         const question = await tx.studyQuestion.create({
-          data: { itemId, ...questionContent(updatedWord), options: selfAssessment ? [] : await questionOptions(tx, demoUserId, updatedWord) },
+          data: { itemId, ...questionContent(updatedWord), options: selfAssessment ? [] : await questionOptions(tx, userId, updatedWord) },
         });
         const { sessionId, round } = roundMember;
         await tx.learnRoundMember.update({
@@ -77,11 +76,11 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
   });
 }
 
-export function removeFromCustomBook(bookId: string, wordId?: string, unitId?: string) {
-  return inStudyTransaction(demoUserId, async (tx) => {
+export function removeFromCustomBook(userId: string, bookId: string, wordId?: string, unitId?: string) {
+  return inStudyTransaction(userId, async (tx) => {
     const book = await tx.book.findFirst({
-      where: { id: bookId, ...ownedBook },
-      select: { enabled: { where: { userId: demoUserId }, select: { userId: true } } },
+      where: { id: bookId, ...ownedBook(userId) },
+      select: { enabled: { where: { userId }, select: { userId: true } } },
     });
     if (!book) throw new LearningError("找不到自建词书。", 404);
     if (wordId) {
@@ -98,7 +97,7 @@ export function removeFromCustomBook(bookId: string, wordId?: string, unitId?: s
     }
     // Only removing a currently enabled source can change the group's scope.
     const group = book.enabled.length ? await tx.studySession.findFirst({
-      where: { userId: demoUserId, kind: "LEARN", active: true },
+      where: { userId, kind: "LEARN", active: true },
       select: { id: true, roundState: true, items: {
         where: { completed: false, skipped: false, wordId, word: { memberships: { some: { bookId } } } },
         select: { id: true },
@@ -116,7 +115,7 @@ export function removeFromCustomBook(bookId: string, wordId?: string, unitId?: s
         where: {
           id: { in: group.items.map(({ id }) => id) },
           teacherBatches: { none: {} },
-          word: { memberships: { none: { book: { enabled: { some: { userId: demoUserId } } } } } },
+          word: { memberships: { none: { book: { enabled: { some: { userId } } } } } },
         },
         data: { skipped: true },
       });

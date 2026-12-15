@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { importedWordContentKey, newCustomWordId } from "./custom-word";
 import { db } from "./db";
-import { demoUserId } from "./demo-account";
 import { ImportError } from "./import-error";
 import { maxWordsPerUnit, type XlsxConfirmDraft, type XlsxPreview } from "./xlsx-preview-contract";
 import type { XlsxTiming } from "./xlsx-timing";
@@ -85,9 +84,9 @@ function prepare(units: unknown, original: XlsxPreview["units"], bookId: string)
   return { words: [...words.values()], bookUnits, memberships };
 }
 
-export async function confirmXlsx(input: unknown, timing?: XlsxTiming) {
+export async function confirmXlsx(userId: string, input: unknown, timing?: XlsxTiming) {
   const draft = object(input);
-  const key = { userId: demoUserId, id: text(draft.previewId) };
+  const key = { userId, id: text(draft.previewId) };
   const where = { userId_id: key };
   const saved = await db.xlsxImportPreview.findUnique({ where });
   if (!saved) throw new ImportError("找不到当前用户的预览。", 404);
@@ -111,7 +110,7 @@ export async function confirmXlsx(input: unknown, timing?: XlsxTiming) {
       where: { ...key, confirmedHash: null }, data: { confirmedHash: fingerprint, confirmedBookId: bookId },
     });
     if (!claim.count) return previous(await tx.xlsxImportPreview.findUniqueOrThrow({ where }));
-    await tx.book.create({ data: { id: bookId, title, ownerId: demoUserId, kind: "CUSTOM" } });
+    await tx.book.create({ data: { id: bookId, title, ownerId: userId, kind: "CUSTOM" } });
     await tx.word.createMany({ data: data.words });
     await tx.bookWord.createMany({ data: data.words.map(word => ({ bookId, wordId: word.id })) });
     await tx.bookUnit.createMany({ data: data.bookUnits });

@@ -1,6 +1,11 @@
+import { withStudent } from "../../../../../lib/student-identity";
 import { emptyMatch, matchPreviewRows } from "../../../../../lib/xlsx-match";
 
-export async function GET(request: Request) {
+export function GET(request: Request) {
+  return withStudent(request, () => matchRequest(request));
+}
+
+async function matchRequest(request: Request) {
   const spelling = new URL(request.url).searchParams.get("spelling")?.trim();
   if (!spelling || [...spelling].length > 50) {
     return Response.json({ error: "请输入 1 至 50 个字符的拼写。" }, { status: 400 });
