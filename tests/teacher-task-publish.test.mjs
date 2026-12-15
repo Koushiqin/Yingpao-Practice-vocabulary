@@ -96,12 +96,13 @@ test("宿主授权发布和学生首次接收", async t => {
     const task = {
       taskId: input.taskId, bookTitle: "排序词书", version: input.version, startDay: input.startDay,
       deadline: "2099-12-24", startPosition: 2, wordCount: 100, hasStarted: false,
-      passedCount: 0, todayBatch: null,
+      passedCount: 0, remainingCount: 100, overdue: false,
+      todayPlanned: 0, todayBatch: null, olderBatches: [],
     };
     assert.deepEqual(await listStudentTeacherTasks(initialLogin.userId, beforeStart), [task]);
     assert.deepEqual(await listStudentTeacherTasks(classmate.userId, beforeStart), [task]);
     assert.deepEqual(await listStudentTeacherTasks(initialLogin.userId, new Date("2099-12-14T16:00:00Z")),
-      [{ ...task, hasStarted: true }]);
+      [{ ...task, hasStarted: true, todayPlanned: 10 }]);
 
     for (const edit of [
       { studentIds: ["unselected"] }, { version: "one-hundred" },

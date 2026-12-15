@@ -1,7 +1,9 @@
+import type { Prisma } from "@prisma/client";
 import { db } from "./db";
-import { learningDay } from "./learning-day";
+import { learningDay, shanghaiTimeZone } from "./learning-day";
 import { resolveOrCreateStudent } from "./student-identity";
-import { InvalidTeacherTaskError, isTaskCalendarDay, isTaskCount, resolveTaskRange, taskDeadline } from "./teacher-task-range";
+import { teacherTaskOrder } from "./teacher-task-batches";
+import { InvalidTeacherTaskError, isTaskCalendarDay, isTaskCount, resolveTaskRange, taskDeadline, taskQuotaOn } from "./teacher-task-range";
 
 export type TeacherTaskInput = {
   taskId: string;
@@ -26,8 +28,18 @@ export type StudentTeacherTask = {
   startPosition: number;
   wordCount: number;
   hasStarted: boolean;
+  overdue: boolean;
   passedCount: number;
+  remainingCount: number;
+  todayPlanned: number;
   todayBatch: { total: number; passed: number } | null;
+  olderBatches: Array<{ day: string; total: number; passed: number; remaining: number }>;
+};
+
+export type TeacherDay = {
+  hasPlan: boolean;
+  hasPending: boolean;
+  tasks: StudentTeacherTask[];
 };
 
 export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId: string }> {
@@ -75,20 +87,33 @@ export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId
 }
 
 export async function listStudentTeacherTasks(userId: string, now: Date): Promise<StudentTeacherTask[]> {
-  const today = learningDay(now, 0, "Asia/Shanghai");
-  const tasks = await db.teacherTask.findMany({
+  return (await readTeacherDay(db, userId, now)).tasks;
+}
+
+export async function readTeacherDay(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<TeacherDay> {
+  const today = learningDay(now, 0, shanghaiTimeZone);
+  const startOfToday = new Date(today + "T00:00:00+08:00");
+  const tasks = await tx.teacherTask.findMany({
     where: { recipients: { some: { userId } } },
-    orderBy: [{ deadline: "asc" }, { publishedAt: "asc" }, { id: "asc" }],
+    orderBy: teacherTaskOrder,
     select: {
       id: true, version: true, startDay: true, deadline: true, startPosition: true, wordCount: true,
+      plannedDays: true,
       bookVersion: { select: { bookTitle: true } },
       recipients: {
         where: { userId },
         select: {
           _count: { select: { passes: true } },
           batches: {
-            where: { day: today },
+            where: { OR: [
+              { day: today },
+              { day: { lt: today }, words: { some: { OR: [
+                { pass: null }, { pass: { answeredAt: { gte: startOfToday, lte: now } } },
+              ] } } },
+            ] },
+            orderBy: { day: "asc" },
             select: {
+              day: true,
               _count: { select: { words: true } },
               words: { where: { pass: { isNot: null } }, select: { wordId: true } },
             },
@@ -97,12 +122,28 @@ export async function listStudentTeacherTasks(userId: string, now: Date): Promis
       },
     },
   });
-  return tasks.map(({ id, bookVersion, recipients: [recipient], ...task }) => {
-    const [batch] = recipient.batches;
+  const views = tasks.map(({ id, bookVersion, recipients: [recipient], plannedDays, ...task }) => {
+    const batches = recipient.batches.map(({ day, _count, words }) => ({
+      day, total: _count.words, passed: words.length, remaining: _count.words - words.length,
+    }));
+    const batch = batches.find(({ day }) => day === today);
+    const olderBatches = batches.filter(({ day }) => day < today);
+    const passedCount = recipient._count.passes;
+    const remainingCount = task.wordCount - passedCount;
+    const todayPlanned = batch || olderBatches.some(({ remaining }) => remaining > 0) ? 0
+      : Math.min(remainingCount, taskQuotaOn({ ...task, plannedDays }, today));
     return {
       taskId: id, bookTitle: bookVersion.bookTitle, ...task, hasStarted: task.startDay <= today,
-      passedCount: recipient._count.passes,
-      todayBatch: batch ? { total: batch._count.words, passed: batch.words.length } : null,
+      overdue: today > task.deadline && remainingCount > 0,
+      passedCount, remainingCount, todayPlanned, olderBatches,
+      todayBatch: batch ? { total: batch.total, passed: batch.passed } : null,
     };
   });
+  return {
+    hasPlan: views.some(task => task.todayBatch || task.todayPlanned || task.olderBatches.length),
+    hasPending: views.some(task => task.todayPlanned > 0
+      || (task.todayBatch && task.todayBatch.passed < task.todayBatch.total)
+      || task.olderBatches.some(({ remaining }) => remaining > 0)),
+    tasks: views,
+  };
 }

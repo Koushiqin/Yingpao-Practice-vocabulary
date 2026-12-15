@@ -1,7 +1,10 @@
+export const shanghaiTimeZone = "Asia/Shanghai";
+
 export function learningDay(
   now = new Date(),
   offset = 0,
-  timeZone = process.env.VOCAB_LEARNING_TIME_ZONE || "Asia/Shanghai",
+  timeZone = process.env.VOCAB_IDENTITY_MODE === "host" ? shanghaiTimeZone
+    : process.env.VOCAB_LEARNING_TIME_ZONE || shanghaiTimeZone,
 ): string {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone,

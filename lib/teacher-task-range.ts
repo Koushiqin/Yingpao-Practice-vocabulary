@@ -36,6 +36,14 @@ export function taskSchedule(startDay: string, wordCount: number, plannedDays: n
   return { deadline, quotas };
 }
 
+export function taskQuotaOn(task: { startDay: string; wordCount: number; plannedDays: number }, day: string) {
+  const { startDay, wordCount, plannedDays } = task;
+  const index = (Date.parse(day) - Date.parse(startDay)) / millisecondsPerDay;
+  if (index < 0) return 0;
+  const planIndex = Math.min(index, plannedDays - 1);
+  return Math.floor(wordCount / plannedDays) + Number(planIndex < wordCount % plannedDays);
+}
+
 export async function resolveTaskRange(tx: Prisma.TransactionClient, input: {
   bookId: string;
   version: string;

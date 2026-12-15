@@ -1,6 +1,10 @@
 import type { Prisma } from "@prisma/client";
-import { learningDay } from "./learning-day";
-import { taskSchedule } from "./teacher-task-range";
+import { learningDay, shanghaiTimeZone } from "./learning-day";
+import { taskQuotaOn } from "./teacher-task-range";
+
+export const teacherTaskOrder = [
+  { deadline: "asc" }, { publishedAt: "asc" }, { id: "asc" },
+] satisfies Prisma.TeacherTaskOrderByWithRelationInput[];
 
 const pendingBatchWords = {
   where: { pass: null },
@@ -11,12 +15,21 @@ const pendingBatchWords = {
 export async function getTeacherCardsForNewGroup(
   tx: Prisma.TransactionClient, userId: string, now: Date,
 ): Promise<Array<{ wordId: string; batchIds: string[] }>> {
-  const day = learningDay(now, 0, "Asia/Shanghai");
+  const day = learningDay(now, 0, shanghaiTimeZone);
   const tasks = await tx.teacherTask.findMany({
     where: { startDay: { lte: day }, recipients: { some: { userId } } },
-    orderBy: [{ deadline: "asc" }, { publishedAt: "asc" }, { id: "asc" }],
-    select: { id: true, startDay: true, deadline: true, wordCount: true, plannedDays: true },
+    orderBy: teacherTaskOrder,
+    select: { id: true, startDay: true, wordCount: true, plannedDays: true },
   });
+
+  const cards = new Map<string, { wordId: string; batchIds: string[] }>();
+  function addBatch(batchId: string, words: Array<{ wordId: string }>) {
+    for (const { wordId } of words) {
+      const card = cards.get(wordId);
+      if (card) card.batchIds.push(batchId);
+      else cards.set(wordId, { wordId, batchIds: [batchId] });
+    }
+  }
 
   for (const task of tasks) {
     const existing = await tx.teacherTaskBatch.findFirst({
@@ -28,15 +41,12 @@ export async function getTeacherCardsForNewGroup(
       include: { words: pendingBatchWords },
     });
     if (existing) {
-      if (existing.words.length) return existing.words.map(({ wordId }) => ({ wordId, batchIds: [existing.id] }));
+      addBatch(existing.id, existing.words);
       continue;
     }
-    if (day > task.deadline) continue;
-    const dayIndex = (Date.parse(day) - Date.parse(task.startDay)) / 86_400_000;
-    const quota = taskSchedule(task.startDay, task.wordCount, task.plannedDays).quotas[dayIndex];
     const pending = await tx.teacherTaskWord.findMany({
       where: { taskId: task.id, passes: { none: { userId } } },
-      orderBy: { position: "asc" }, take: quota,
+      orderBy: { position: "asc" }, take: taskQuotaOn(task, day),
       select: { wordId: true, position: true },
     });
     if (!pending.length) continue;
@@ -44,9 +54,9 @@ export async function getTeacherCardsForNewGroup(
       data: { taskId: task.id, userId, day, words: { createMany: { data: pending } } },
       select: { id: true },
     });
-    return pending.map(({ wordId }) => ({ wordId, batchIds: [batch.id] }));
+    addBatch(batch.id, pending);
   }
-  return [];
+  return [...cards.values()];
 }
 
 export async function recordTeacherPass(tx: Prisma.TransactionClient, input: {
