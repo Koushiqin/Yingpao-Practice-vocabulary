@@ -220,8 +220,9 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
       || input.action === "answer" && options.length > 0 && submission.answer === input.answer
     );
     if (!sameAnswer) return conflict();
-    if (!item.session.active) return { phase: "replayed-answer", result: toAnswerResult(submission, question) };
-    return readState(tx, userId, round, now);
+    const result = toAnswerResult(submission, question);
+    const state = item.session.active ? await readState(tx, userId, round, now) : undefined;
+    return { phase: "replayed-answer", result, ...(state ? { state } : {}) };
   }
   if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
     || item.word.meaningVersion !== question.meaningVersion) {

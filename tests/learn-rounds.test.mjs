@@ -164,8 +164,13 @@ test("新词分轮学习的阶段、接口隔离和词条维护", async t => {
     await request(learn, wrong, 409);
     await end(first.sessionId, "LEARN", 409);
     assert.deepEqual(await db.studySession.findUnique({ where: { id: first.sessionId }, include: { items: true } }), previous);
-    const [second, retry] = await Promise.all([act(wrong), act(wrong)]);
-    assert.deepEqual(second, retry);
+    const responses = await Promise.all([act(wrong), act(wrong)]);
+    const second = responses.find(response => response.phase === "test");
+    const retry = responses.find(response => response.phase === "replayed-answer");
+    assert.ok(second && retry);
+    assert.equal(retry.result.correct, false);
+    assert.equal(retry.result.meaning, meanings.get(first.card.wordId));
+    assert.deepEqual(retry.state, second);
     assert.equal(second.phase, "test");
     assert.notEqual(second.card.wordId, first.card.wordId);
     assert.ok(!("correct" in second) && !("mistakes" in second));
@@ -190,7 +195,9 @@ test("新词分轮学习的阶段、接口隔离和词条维护", async t => {
     const done = await act(finish);
     assert.equal(done.phase, "complete");
     assert.equal(done.completed, 2);
-    assert.deepEqual(await act(finish), done);
+    const finalReplay = await act(finish);
+    assert.equal(finalReplay.phase, "replayed-answer");
+    assert.deepEqual(finalReplay.state, done);
     assert.deepEqual(await resume(), done);
     assert.equal(await db.studySession.count(), 1);
 

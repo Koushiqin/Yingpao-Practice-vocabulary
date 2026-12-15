@@ -33,4 +33,5 @@ export type LearnRoundState =
   | (RoundProgress & { phase: "mistakes"; mistakes: (RevealedAnswer & { wordId: string; spelling: string })[] })
   | (RoundProgress & { phase: "complete" });
 
-export type LearnRoundResponse = LearnRoundState | { phase: "replayed-answer"; result: AnswerResult };
+export type LearnRoundResponse = LearnRoundState
+  | { phase: "replayed-answer"; result: AnswerResult; state?: LearnRoundState };

@@ -82,6 +82,48 @@ test("学生按老师发布的词书快照学习", async t => {
     })) });
   }
 
+  await t.test("same-group answer retries return the saved result and current test cursor", async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: at });
+    const id = "same-group-replay";
+    await publish(id);
+    await setCapacity(id, 3);
+    let study = await open(id);
+    while (study.nextItemId) {
+      study = await step(id, study, "visit", { itemId: study.nextItemId });
+    }
+    const first = await step(id, study, "start-test");
+    const meaningFor = card => words.find(word => word.id === card.wordId).meaning;
+    const submission = choice(first.card, meaningFor(first.card));
+    const expectedFirstAnswer = {
+      correct: true, meaning: submission.answer, firstLearnedAt: "2026-12-11T01:00:00.000Z",
+      dueOn: "2026-12-12", todayLearned: 1, completed: 1, finished: false,
+    };
+
+    // The server committed the answer, but the client never received its response.
+    await round(id, submission);
+    const second = await open(id);
+    assert.equal(second.phase, "test");
+    assert.equal(second.position, 2);
+    const recovered = await round(id, submission);
+    assert.equal(recovered.phase, "replayed-answer");
+    assert.deepEqual(recovered.result, expectedFirstAnswer);
+    assert.deepEqual(recovered.state, second);
+    assert.equal((await tasks(id))[0].passedCount, 1);
+
+    const third = await round(id, choice(second.card, meaningFor(second.card)));
+    assert.equal(third.phase, "test");
+    assert.equal(third.position, 3);
+    t.mock.timers.setTime(new Date("2026-12-12T01:00:00Z").getTime());
+    const current = await open(id);
+    assert.deepEqual(ref(current.card), ref(third.card));
+    const replay = await round(id, submission);
+    assert.equal(replay.phase, "replayed-answer");
+    assert.deepEqual(replay.result, expectedFirstAnswer);
+    assert.deepEqual(replay.state, current);
+    assert.equal((await tasks(id))[0].passedCount, 2);
+    assert.equal((await revise(id)).total, 2);
+  });
+
   await t.test("只读页面不抽词，并发开组复用同组与发布顺序", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-10T15:59:00Z") });
     const id = "concurrent";
@@ -178,6 +220,7 @@ test("学生按老师发布的词书快照学习", async t => {
     assert.equal(replay.result.meaning, first.card.meaning);
     assert.equal(replay.result.correct, true);
     assert.equal(replay.result.dueOn, "2026-12-12");
+    assert.equal(replay.state, undefined);
     await round(id, { ...submission, answer: tested.card.options.find(option => option !== submission.answer) }, 409);
     await round("different-student", submission, 409);
     assert.equal((await tasks(id))[0].passedCount, 1);

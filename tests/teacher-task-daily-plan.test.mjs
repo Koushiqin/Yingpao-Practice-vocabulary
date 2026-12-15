@@ -138,7 +138,9 @@ test("教师和自主学习使用独立目标及同一每日状态", async t => 
     assert.deepEqual(state.dailyPlan, {
       status: "insufficient", autonomousPassed: 0, autonomousGoal: 5, canContinueAutonomous: false,
     });
-    assert.equal((await round(student, lastAnswer)).dailyPlan.autonomousPassed, 0);
+    const replay = await round(student, lastAnswer);
+    assert.equal(replay.phase, "replayed-answer");
+    assert.equal(replay.state.dailyPlan.autonomousPassed, 0);
     assert.match(await home(student), /每日新词目标 <strong>0 \/ 5/);
     assert.equal((await round(student)).dailyPlan.status, "insufficient");
   });
@@ -168,7 +170,9 @@ test("教师和自主学习使用独立目标及同一每日状态", async t => 
     assert.equal(autonomous.total, 4);
     const { state: done, lastAnswer } = await passRound(student, autonomous);
     assert.equal(done.dailyPlan.autonomousPassed, 4);
-    assert.equal((await round(student, lastAnswer)).dailyPlan.autonomousPassed, 4);
+    const lastReplay = await round(student, lastAnswer);
+    assert.equal(lastReplay.phase, "replayed-answer");
+    assert.equal(lastReplay.state.dailyPlan.autonomousPassed, 4);
   });
 
   await t.test("在途自主组保留来源，新任务和设置从下一组生效", async t => {
