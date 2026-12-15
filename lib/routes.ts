@@ -5,4 +5,5 @@ export const routes = {
   review: "/review",
   settings: "/settings",
   learned: "/learned",
+  teacherTasks: "/teacher-tasks",
 } as const;

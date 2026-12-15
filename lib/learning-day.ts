@@ -1,5 +1,8 @@
-export function learningDay(now = new Date(), offset = 0): string {
-  const timeZone = process.env.VOCAB_LEARNING_TIME_ZONE || "Asia/Shanghai";
+export function learningDay(
+  now = new Date(),
+  offset = 0,
+  timeZone = process.env.VOCAB_LEARNING_TIME_ZONE || "Asia/Shanghai",
+): string {
   const parts = new Intl.DateTimeFormat("en", {
     timeZone,
     year: "numeric",

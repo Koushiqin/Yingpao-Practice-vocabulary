@@ -38,6 +38,7 @@ export default async function HomePage() {
         <Link className="button" href={routes.review}>到期复习</Link>
         <Link className="button home-action-secondary" href={routes.books}>查看词书</Link>
         <Link className="button home-action-secondary" href={routes.learned}>全部已学</Link>
+        <Link className="button home-action-secondary" href={routes.teacherTasks}>老师任务</Link>
       </div>
     </section>
   );

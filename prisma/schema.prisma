@@ -30,6 +30,7 @@ model User {
   studySettings StudySettings?
   importConfirmations ImportConfirmation[]
   xlsxImportPreviews XlsxImportPreview[]
+  teacherTasks TeacherTaskRecipient[]
 }
 
 model XlsxImportPreview {
@@ -72,6 +73,7 @@ model Book {
   owner   User?         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   members BookWord[]
   enabled EnabledBook[]
+  teacherVersions TeacherBookVersion[]
 
   @@index([ownerId])
 }
@@ -91,6 +93,8 @@ model Word {
   progress       WordProgress[]
   meaningVersion Int              @default(1)
   studyItems     StudyItem[]
+  teacherVersionWords TeacherBookVersionWord[]
+  teacherTaskWords TeacherTaskWord[]
 
   @@index([spelling])
 }
@@ -105,6 +109,65 @@ model WordAnnotation {
   word        Word           @relation(fields: [wordId], references: [id], onDelete: Cascade)
 
   @@id([wordId, start, end])
+}
+
+model TeacherBookVersion {
+  bookId    String
+  version   String
+  bookTitle String
+  book      Book                     @relation(fields: [bookId], references: [id], onDelete: Restrict)
+  words     TeacherBookVersionWord[]
+  tasks     TeacherTask[]
+
+  @@id([bookId, version])
+}
+
+model TeacherBookVersionWord {
+  bookId   String
+  version  String
+  position Int
+  wordId   String
+  bookVersion TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
+  word     Word @relation(fields: [wordId], references: [id], onDelete: Restrict)
+
+  @@id([bookId, version, position])
+  @@unique([bookId, version, wordId])
+}
+
+model TeacherTask {
+  id            String @id
+  bookId        String
+  version       String
+  startPosition Int
+  wordCount     Int
+  startDay      String
+  plannedDays   Int
+  deadline      String
+  publishedAt   DateTime
+  bookVersion   TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
+  words         TeacherTaskWord[]
+  recipients    TeacherTaskRecipient[]
+}
+
+model TeacherTaskWord {
+  taskId   String
+  position Int
+  wordId   String
+  task     TeacherTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  word     Word        @relation(fields: [wordId], references: [id], onDelete: Restrict)
+
+  @@id([taskId, position])
+  @@unique([taskId, wordId])
+}
+
+model TeacherTaskRecipient {
+  taskId String
+  userId String
+  task   TeacherTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  user   User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([taskId, userId])
+  @@index([userId])
 }
 
 model BookWord {
