@@ -75,6 +75,7 @@ export async function withTestServer({ label, basePath = "", overrides = {} }, v
     const browserEnv = {
       DATABASE_URL: "file:" + database.replaceAll("\\", "/"),
       VOCAB_BASE_PATH: basePath,
+      VOCAB_IDENTITY_MODE: "demo",
       ...overrides,
       VOCAB_LEARNING_TIME_ZONE: "Asia/Shanghai",
     };

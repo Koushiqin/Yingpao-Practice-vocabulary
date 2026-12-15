@@ -19,8 +19,8 @@
     "db:migrate": "node scripts/migrate.mjs",
     "db:seed": "node --env-file-if-exists=.env --import tsx prisma/seed.ts",
     "db:reset-demo": "node --env-file-if-exists=.env --import tsx scripts/reset-demo.ts",
-    "test": "node --import tsx --test tests/*.test.mjs",
-    "test:learning": "node --import tsx --test tests/first-word.test.mjs"
+    "test": "node --env-file=tests/demo.env --import tsx --test tests/*.test.mjs",
+    "test:learning": "node --env-file=tests/demo.env --import tsx --test tests/first-word.test.mjs"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

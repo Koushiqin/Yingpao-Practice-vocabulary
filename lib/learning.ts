@@ -1,6 +1,5 @@
 import type { Prisma, StudyKind, StudySubmission } from "@prisma/client";
 import { db } from "./db";
-import { demoUserId } from "./demo-account";
 import type { AnswerInput, AnswerResult, LearningState, QuestionRef, StudyCard } from "./learning-contract";
 import { learningDay } from "./learning-day";
 import { primaryMeaning, questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
@@ -10,28 +9,28 @@ import { isCorrectStudyAnswer, sampleNewWords } from "./study-rules";
 
 const dayInMs = 86_400_000;
 
-export async function countLearnedToday(tx: Prisma.TransactionClient = db, now = new Date()) {
+export async function countLearnedToday(userId: string, tx: Prisma.TransactionClient = db, now = new Date()) {
   const day = learningDay(now);
   const recent = await tx.wordProgress.findMany({
-    where: { userId: demoUserId, firstLearnedAt: { gte: new Date(now.getTime() - 2 * dayInMs), lte: now } },
+    where: { userId, firstLearnedAt: { gte: new Date(now.getTime() - 2 * dayInMs), lte: now } },
     select: { firstLearnedAt: true },
   });
   return recent.filter(({ firstLearnedAt }) => learningDay(firstLearnedAt) === day).length;
 }
 
-export async function newWordCandidates(tx: Prisma.TransactionClient, learnCapacity: number) {
+export async function newWordCandidates(tx: Prisma.TransactionClient, userId: string, learnCapacity: number) {
   return sampleNewWords(await tx.word.findMany({
     where: {
-      memberships: { some: { book: { enabled: { some: { userId: demoUserId } } } } },
-      progress: { none: { userId: demoUserId } },
+      memberships: { some: { book: { enabled: { some: { userId } } } } },
+      progress: { none: { userId } },
     },
     select: { id: true },
   }), learnCapacity);
 }
 
-async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now: Date, expectedSessionId?: string) {
+async function activeSession(tx: Prisma.TransactionClient, userId: string, kind: StudyKind, now: Date, expectedSessionId?: string) {
   const active = await tx.studySession.findFirst({
-    where: { userId: demoUserId, kind, active: true },
+    where: { userId, kind, active: true },
     include: { roundState: { select: { sessionId: true } } },
   });
   if (active?.roundState || (expectedSessionId !== undefined && active?.id !== expectedSessionId)) {
@@ -39,13 +38,13 @@ async function activeSession(tx: Prisma.TransactionClient, kind: StudyKind, now:
   }
   if (active) return active;
 
-  const { learnCapacity, reviewCapacity } = await readStudyCapacities(tx);
-  const words = kind === "REVIEW" ? await reviewCandidates(tx, now, reviewCapacity) : await newWordCandidates(tx, learnCapacity);
+  const { learnCapacity, reviewCapacity } = await readStudyCapacities(userId, tx);
+  const words = kind === "REVIEW" ? await reviewCandidates(tx, userId, now, reviewCapacity) : await newWordCandidates(tx, userId, learnCapacity);
   if (words.length === 0) return null;
 
   const items = words.map(({ id }, position) => ({ wordId: id, position }));
   return tx.studySession.create({
-    data: { userId: demoUserId, kind, items: { create: items } },
+    data: { userId, kind, items: { create: items } },
   });
 }
 
@@ -57,14 +56,14 @@ function currentItem(tx: Prisma.TransactionClient, sessionId: string) {
   });
 }
 
-export function startLearning(kind: StudyKind = "LEARN", expectedSessionId?: string): Promise<LearningState> {
-  return inStudyTransaction(async (tx, now) => {
-    const session = await activeSession(tx, kind, now, expectedSessionId);
-    const todayLearned = await countLearnedToday(tx, now);
+export function startLearning(userId: string, kind: StudyKind = "LEARN", expectedSessionId?: string): Promise<LearningState> {
+  return inStudyTransaction(userId, async (tx, now) => {
+    const session = await activeSession(tx, userId, kind, now, expectedSessionId);
+    const todayLearned = await countLearnedToday(userId, tx, now);
     if (!session) {
       const empty = { sessionId: null, total: 0, completed: 0, todayLearned, card: null };
       if (kind === "LEARN") return empty;
-      return { ...empty, reviewComplete: (await countReviewedToday(tx, now)) > 0 };
+      return { ...empty, reviewComplete: (await countReviewedToday(tx, userId, now)) > 0 };
     }
 
     const item = await currentItem(tx, session.id);
@@ -77,7 +76,7 @@ export function startLearning(kind: StudyKind = "LEARN", expectedSessionId?: str
       question = await tx.studyQuestion.create({
         data: {
           itemId: item.id,
-          options: await questionOptions(tx, word),
+          options: await questionOptions(tx, userId, word),
           ...questionContent(word),
         },
       });
@@ -119,20 +118,20 @@ function toAnswerResult(submission: StudySubmission, question: Parameters<typeof
   };
 }
 
-async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef, kind: StudyKind) {
+async function pendingQuestion(tx: Prisma.TransactionClient, userId: string, input: QuestionRef, kind: StudyKind) {
   const question = await tx.studyQuestion.findUnique({
     where: { id: input.questionId },
     include: { item: { include: { session: { include: { roundState: true } }, word: true } },
       submission: { select: { id: true } } },
   });
-  if (question?.item.session.userId === demoUserId && question.item.session.roundState) {
+  if (question?.item.session.userId === userId && question.item.session.roundState) {
     throw new LearningError(refreshLearningMessage);
   }
   if (!question || question.submissionId !== input.submissionId || question.submission) {
     throw new LearningError("题目已失效，请刷新。");
   }
   const { item } = question;
-  if (item.session.userId !== demoUserId || item.session.kind !== kind || !item.session.active || item.completed || item.skipped) {
+  if (item.session.userId !== userId || item.session.kind !== kind || !item.session.active || item.completed || item.skipped) {
     throw new LearningError("题目已失效，请刷新。");
   }
   if (question.meaningVersion !== item.word.meaningVersion
@@ -144,9 +143,9 @@ async function pendingQuestion(tx: Prisma.TransactionClient, input: QuestionRef,
   return question;
 }
 
-export function revealLearningAnswer(input: QuestionRef, kind: StudyKind) {
-  return inStudyTransaction(async (tx, now) => {
-    const question = await pendingQuestion(tx, input, kind);
+export function revealLearningAnswer(userId: string, input: QuestionRef, kind: StudyKind) {
+  return inStudyTransaction(userId, async (tx, now) => {
+    const question = await pendingQuestion(tx, userId, input, kind);
     if (readOptions(question.options).length > 0) throw new LearningError("这道题需要选择释义。", 400);
     if (!question.revealedAt) {
       await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
@@ -164,19 +163,19 @@ export function validateStudyAnswer(input: AnswerInput, options: string[], revea
   }
 }
 
-export function recordNewWordPass(tx: Prisma.TransactionClient, wordId: string, now: Date) {
+export function recordNewWordPass(tx: Prisma.TransactionClient, userId: string, wordId: string, now: Date) {
   return tx.wordProgress.upsert({
-    where: { userId_wordId: { userId: demoUserId, wordId } },
-    create: { userId: demoUserId, wordId, firstLearnedAt: now, dueOn: learningDay(now, 1) },
+    where: { userId_wordId: { userId, wordId } },
+    create: { userId, wordId, firstLearnedAt: now, dueOn: learningDay(now, 1) },
     update: {},
   });
 }
 
-export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
-  return inStudyTransaction(async (tx, now) => {
+export function submitLearningAnswer(userId: string, input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
+  return inStudyTransaction(userId, async (tx, now) => {
     const answer = input.action === "answer" ? input.answer : String(input.passed);
     const saved = await tx.studySubmission.findUnique({
-      where: { userId_id: { userId: demoUserId, id: input.submissionId } },
+      where: { userId_id: { userId, id: input.submissionId } },
       include: { question: { select: {
         meaning: true, explanation: true, options: true, item: { select: { session: {
           select: { kind: true, userId: true, roundState: { select: { sessionId: true } } },
@@ -185,25 +184,25 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
     });
     if (saved) {
       const { session } = saved.question.item;
-      if (session.userId === demoUserId && session.roundState) throw new LearningError(refreshLearningMessage);
+      if (session.userId === userId && session.roundState) throw new LearningError(refreshLearningMessage);
       const sameMode = (readOptions(saved.question.options).length === 0) === (input.action === "self-assess");
       if (!sameMode || saved.questionId !== input.questionId || saved.answer !== answer
-        || session.kind !== kind || session.userId !== demoUserId) {
+        || session.kind !== kind || session.userId !== userId) {
         throw new LearningError("这次提交已保存，请刷新查看当前题目。");
       }
       return toAnswerResult(saved, saved.question);
     }
 
-    const question = await pendingQuestion(tx, input, kind);
+    const question = await pendingQuestion(tx, userId, input, kind);
     const { item } = question;
     validateStudyAnswer(input, readOptions(question.options), question.revealedAt);
 
     const correct = isCorrectStudyAnswer(input, question.meaning);
     let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
     if (kind === "REVIEW") {
-      progress = await reviewProgress(tx, item.wordId, correct, now);
+      progress = await reviewProgress(tx, userId, item.wordId, correct, now);
     } else if (correct) {
-      progress = await recordNewWordPass(tx, item.wordId, now);
+      progress = await recordNewWordPass(tx, userId, item.wordId, now);
     }
     if (correct) {
       await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
@@ -221,7 +220,7 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
 
     const submission = await tx.studySubmission.create({
       data: {
-        userId: demoUserId,
+        userId,
         id: input.submissionId,
         questionId: question.id,
         answer,
@@ -229,7 +228,7 @@ export function submitLearningAnswer(input: AnswerInput, kind: StudyKind = "LEAR
         correct,
         firstLearnedAt: progress?.firstLearnedAt ?? null,
         dueOn: progress?.dueOn ?? null,
-        todayLearned: await countLearnedToday(tx, now),
+        todayLearned: await countLearnedToday(userId, tx, now),
         completed,
         finished,
       },

@@ -1,25 +1,24 @@
 import { db } from "./db";
-import { demoUserId } from "./demo-account";
 import { maxDailyGoal } from "./learning-contract";
 import { learningDay } from "./learning-day";
 import { inStudyTransaction, LearningError } from "./sessions";
 
-export async function readDailyGoal() {
+export async function readDailyGoal(userId: string) {
   const settings = await db.studySettings.findUnique({
-    where: { userId: demoUserId },
+    where: { userId },
     select: { dailyGoal: true },
   });
   return settings?.dailyGoal ?? null;
 }
 
-export function setDailyGoal(goal: unknown) {
+export function setDailyGoal(userId: string, goal: unknown) {
   if (typeof goal !== "number" || !Number.isInteger(goal) || goal < 1 || goal > maxDailyGoal) {
     throw new LearningError("每日新词目标须为有效的正整数。", 400);
   }
-  return inStudyTransaction(async (tx) => {
+  return inStudyTransaction(userId, async (tx) => {
     const { dailyGoal } = await tx.studySettings.upsert({
-      where: { userId: demoUserId },
-      create: { userId: demoUserId, dailyGoal: goal },
+      where: { userId },
+      create: { userId, dailyGoal: goal },
       update: { dailyGoal: goal },
       select: { dailyGoal: true },
     });
@@ -27,15 +26,15 @@ export function setDailyGoal(goal: unknown) {
   });
 }
 
-export async function countLearningStreak(now: Date) {
+export async function countLearningStreak(userId: string, now: Date) {
   const [learned, reviewed] = await db.$transaction([
     db.wordProgress.findMany({
-      where: { userId: demoUserId, firstLearnedAt: { lte: now } },
+      where: { userId, firstLearnedAt: { lte: now } },
       select: { firstLearnedAt: true },
     }),
     db.studySubmission.findMany({
       where: {
-        userId: demoUserId, correct: true, answeredAt: { lte: now },
+        userId, correct: true, answeredAt: { lte: now },
         question: { item: { session: { kind: "REVIEW" } } },
       },
       select: { answeredAt: true },

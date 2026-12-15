@@ -16,6 +16,8 @@ npm run dev
 
 Windows PowerShell 可用 `Copy-Item .env.example .env`。如果 PowerShell 阻止加载 `npm.ps1`，请使用 `npm.cmd`。默认访问 `http://localhost:3000`。
 
+本地演示使用 `VOCAB_IDENTITY_MODE=demo`。已有的本地 `.env` 可补上该配置。
+
 `DATABASE_URL` 默认指向 `prisma/demo.db`。首次初始化创建演示账号、预选 SAT 词书，并准备待学、今日到期和逾期词条。重新运行初始化会补齐缺失的内置样例和成员关系，并保留已有学习进度、自建词书和词书启用设置。学习日默认按服务端 `Asia/Shanghai` 计算，可通过 `VOCAB_LEARNING_TIME_ZONE` 设置。
 
 需要重新演示时，运行 `npm run db:reset-demo -- --confirm`。命令恢复当前 `DATABASE_URL` 中演示账号的默认词书及当日样例，并清除该账号的试学进度、词书、组、设置及导入记录。共享系统词库和其他账号的数据保留。若系统样例缺失，按命令提示先运行 `npm run db:seed`。

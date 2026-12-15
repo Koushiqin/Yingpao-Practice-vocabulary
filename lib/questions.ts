@@ -1,6 +1,5 @@
 import type { Prisma } from "@prisma/client";
 import { customWordPrefix } from "./custom-word";
-import { demoUserId } from "./demo-account";
 import type { RevealedAnswer, StudyExample, StudyExplanation } from "./learning-contract";
 import { shuffle } from "./shuffle";
 
@@ -59,9 +58,9 @@ export function revealedAnswer(question: { meaning: string; explanation: Prisma.
   return { meaning: question.meaning, ...(snapshot ? { explanation: snapshot } : {}) };
 }
 
-export async function questionOptions(tx: Prisma.TransactionClient, word: QuestionWord) {
+export async function questionOptions(tx: Prisma.TransactionClient, userId: string, word: QuestionWord) {
   const source: Prisma.BookWhereInput = word.id.startsWith(customWordPrefix)
-    ? { ownerId: demoUserId, kind: "CUSTOM", members: { some: { wordId: word.id } } }
+    ? { ownerId: userId, kind: "CUSTOM", members: { some: { wordId: word.id } } }
     : { kind: "SYSTEM" };
   const { language, meaning: answer } = selectAnswer(word);
   const sources = language === "meaningZh" && word.id.startsWith(customWordPrefix)

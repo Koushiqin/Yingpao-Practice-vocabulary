@@ -9,7 +9,7 @@ const ownedBook = { ownerId: demoUserId, kind: "CUSTOM" as const };
 type BilingualMeanings = { meaningZh: string | null; meaningEn: string | null };
 
 export function editCustomMeaning(wordId: string, change: string | BilingualMeanings) {
-  return inStudyTransaction(async (tx) => {
+  return inStudyTransaction(demoUserId, async (tx) => {
     const word = await tx.word.findFirst({
       where: {
         id: { equals: wordId, startsWith: customWordPrefix },
@@ -62,7 +62,7 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
       const selfAssessment = readOptions(options).length === 0;
       if (roundMember) {
         const question = await tx.studyQuestion.create({
-          data: { itemId, ...questionContent(updatedWord), options: selfAssessment ? [] : await questionOptions(tx, updatedWord) },
+          data: { itemId, ...questionContent(updatedWord), options: selfAssessment ? [] : await questionOptions(tx, demoUserId, updatedWord) },
         });
         const { sessionId, round } = roundMember;
         await tx.learnRoundMember.update({
@@ -78,7 +78,7 @@ export function editCustomMeaning(wordId: string, change: string | BilingualMean
 }
 
 export function removeFromCustomBook(bookId: string, wordId?: string, unitId?: string) {
-  return inStudyTransaction(async (tx) => {
+  return inStudyTransaction(demoUserId, async (tx) => {
     const book = await tx.book.findFirst({
       where: { id: bookId, ...ownedBook },
       select: { enabled: { where: { userId: demoUserId }, select: { userId: true } } },

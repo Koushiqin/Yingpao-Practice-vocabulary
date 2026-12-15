@@ -1,3 +1,4 @@
+import { withStudent } from "../../../../lib/student-identity";
 import type { LearnRoundAction } from "../../../../lib/learn-rounds-contract";
 import { runLearnRound } from "../../../../lib/learn-rounds";
 import { LearningError } from "../../../../lib/sessions";
@@ -32,16 +33,20 @@ function actionFrom(value: unknown): LearnRoundAction | null {
   return null;
 }
 
-export async function POST(request: Request) {
+async function handleRound(request: Request, userId: string) {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     return Response.json({ message: "请发送 JSON 请求。" }, { status: 415 });
   }
   const input = actionFrom(await request.json().catch(() => null));
   if (!input) return Response.json({ message: "请求无效。" }, { status: 400 });
   try {
-    return Response.json(await runLearnRound(input));
+    return Response.json(await runLearnRound(userId, input));
   } catch (error) {
     if (error instanceof LearningError) return Response.json({ message: error.message }, { status: error.status });
     throw error;
   }
+}
+
+export function POST(request: Request) {
+  return withStudent(request, (userId) => handleRound(request, userId));
 }

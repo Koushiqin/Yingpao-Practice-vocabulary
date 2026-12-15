@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
+import { requirePageStudent } from "../../lib/student-identity";
 import { RoundsCard } from "./rounds-card";
 
 export const metadata: Metadata = { title: "学新词" };
 
-export default function LearnPage() {
+export const dynamic = "force-dynamic";
+
+export default async function LearnPage() {
+  await requirePageStudent();
   const basePath = process.env.VOCAB_BASE_PATH ?? "";
   return (
     <>

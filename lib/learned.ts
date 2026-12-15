@@ -1,6 +1,5 @@
 import { Prisma } from "@prisma/client";
 import { db } from "./db";
-import { demoUserId } from "./demo-account";
 
 export const learnedSortLabels = {
   newest: "首次完成时间从新到旧",
@@ -36,14 +35,14 @@ export function learnedQuery(params: URLSearchParams): LearnedQuery {
   };
 }
 
-export async function listLearnedWords({ bookId, sort, page }: LearnedQuery, includeMeanings = false) {
+export async function listLearnedWords(userId: string, { bookId, sort, page }: LearnedQuery, includeMeanings = false) {
   const bookFilter = bookId ? Prisma.sql`
     AND EXISTS (
       SELECT 1 FROM "BookWord" AS member
       JOIN "Book" AS book ON book."id" = member."bookId"
       WHERE member."wordId" = progress."wordId"
         AND book."id" = ${bookId}
-        AND (book."kind" = 'SYSTEM' OR book."ownerId" = ${demoUserId})
+        AND (book."kind" = 'SYSTEM' OR book."ownerId" = ${userId})
     )
   ` : Prisma.empty;
   const items = await db.$queryRaw<LearnedWord[]>`
@@ -51,16 +50,16 @@ export async function listLearnedWords({ bookId, sort, page }: LearnedQuery, inc
       ${includeMeanings ? Prisma.sql`, word."meaningZh", word."meaningEn"` : Prisma.empty}
     FROM "WordProgress" AS progress
     JOIN "Word" AS word ON word."id" = progress."wordId"
-    WHERE progress."userId" = ${demoUserId} ${bookFilter}
+    WHERE progress."userId" = ${userId} ${bookFilter}
     ORDER BY ${orderBy[sort]}, progress."wordId" ASC
     LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}
   `;
   return { items: items.slice(0, pageSize), page, hasNextPage: items.length > pageSize };
 }
 
-export function listLearnedBookFilters() {
+export function listLearnedBookFilters(userId: string) {
   return db.book.findMany({
-    where: { OR: [{ kind: "SYSTEM" }, { ownerId: demoUserId }] },
+    where: { OR: [{ kind: "SYSTEM" }, { ownerId: userId }] },
     orderBy: [{ title: "asc" }, { id: "asc" }],
     select: { id: true, title: true },
   });

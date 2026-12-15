@@ -4,16 +4,18 @@ import { reviewEmptyMessage } from "../lib/learning-contract";
 import { reviewSummary } from "../lib/review";
 import { routes } from "../lib/routes";
 import { countLearningStreak, readDailyGoal } from "../lib/statistics";
+import { requirePageStudent } from "../lib/student-identity";
 
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const { userId } = await requirePageStudent();
   const now = new Date();
   const [todayLearned, { pending, todayReviewed }, dailyGoal, streak] = await Promise.all([
-    countLearnedToday(undefined, now),
-    reviewSummary(now),
-    readDailyGoal(),
-    countLearningStreak(now),
+    countLearnedToday(userId, undefined, now),
+    reviewSummary(userId, now),
+    readDailyGoal(userId),
+    countLearningStreak(userId, now),
   ]);
   return (
     <section className="intro" aria-labelledby="page-title">

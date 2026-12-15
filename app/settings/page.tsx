@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { readStudyCapacities } from "../../lib/sessions";
 import { readDailyGoal } from "../../lib/statistics";
+import { requirePageStudent } from "../../lib/student-identity";
 import { CapacityForm } from "./capacity-form";
 import { DailyGoalForm } from "./daily-goal-form";
 
@@ -8,8 +9,9 @@ export const metadata: Metadata = { title: "学习设置" };
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
+  const { userId } = await requirePageStudent();
   const [{ learnCapacity, reviewCapacity }, dailyGoal] = await Promise.all([
-    readStudyCapacities(), readDailyGoal(),
+    readStudyCapacities(userId), readDailyGoal(userId),
   ]);
   const endpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/sessions";
   return (

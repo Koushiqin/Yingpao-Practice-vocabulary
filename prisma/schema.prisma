@@ -20,6 +20,7 @@ enum AnnotationKind {
 
 model User {
   id          String            @id
+  hostStudentId String?          @unique
   displayName String
   books       Book[]
   enabled     EnabledBook[]

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { learnedQuery, learnedSortLabels, listLearnedBookFilters, listLearnedWords } from "../../lib/learned";
 import { learningDay } from "../../lib/learning-day";
 import { routes } from "../../lib/routes";
+import { requirePageStudent } from "../../lib/student-identity";
 import { MeaningEditor } from "./meaning-editor";
 
 export const metadata: Metadata = { title: "全部已学" };
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 export default async function LearnedPage({ searchParams }: Props) {
+  const { userId } = await requirePageStudent();
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(await searchParams)) {
     const first = Array.isArray(value) ? value[0] : value;
@@ -19,8 +21,8 @@ export default async function LearnedPage({ searchParams }: Props) {
   const query = learnedQuery(params);
   const wordsEndpoint = (process.env.VOCAB_BASE_PATH ?? "") + "/api/words";
   const [{ items, page, hasNextPage }, books] = await Promise.all([
-    listLearnedWords(query, true),
-    listLearnedBookFilters(),
+    listLearnedWords(userId, query, true),
+    listLearnedBookFilters(userId),
   ]);
   const selectedBookExists = books.some(({ id }) => id === query.bookId);
   const pageLink = (page: number) => ({
