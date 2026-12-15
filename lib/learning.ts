@@ -3,9 +3,10 @@ import { db } from "./db";
 import type { AnswerInput, AnswerResult, LearningState, QuestionRef, StudyCard } from "./learning-contract";
 import { learningDay } from "./learning-day";
 import { primaryMeaning, questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
-import { countReviewedToday, reviewCandidates, reviewProgress } from "./review";
+import { countReviewedToday, resetReviewAfterTeacherPass, reviewCandidates, reviewProgress } from "./review";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
 import { isCorrectStudyAnswer, sampleNewWords } from "./study-rules";
+import { getTeacherCardsForNewGroup, recordTeacherPass } from "./teacher-task-batches";
 
 const dayInMs = 86_400_000;
 
@@ -28,6 +29,18 @@ export async function newWordCandidates(tx: Prisma.TransactionClient, userId: st
   }), learnCapacity);
 }
 
+export async function newLearnItems(
+  tx: Prisma.TransactionClient, userId: string, now: Date, capacity: number,
+): Promise<Prisma.StudyItemUncheckedCreateWithoutSessionInput[]> {
+  const teacher = await getTeacherCardsForNewGroup(tx, userId, now);
+  if (teacher.length) {
+    return teacher.slice(0, capacity).map(({ wordId, batchIds }, position) => ({
+      wordId, position, teacherBatches: { createMany: { data: batchIds.map(batchId => ({ batchId })) } },
+    }));
+  }
+  return (await newWordCandidates(tx, userId, capacity)).map(({ id: wordId }, position) => ({ wordId, position }));
+}
+
 async function activeSession(tx: Prisma.TransactionClient, userId: string, kind: StudyKind, now: Date, expectedSessionId?: string) {
   const active = await tx.studySession.findFirst({
     where: { userId, kind, active: true },
@@ -39,10 +52,10 @@ async function activeSession(tx: Prisma.TransactionClient, userId: string, kind:
   if (active) return active;
 
   const { learnCapacity, reviewCapacity } = await readStudyCapacities(userId, tx);
-  const words = kind === "REVIEW" ? await reviewCandidates(tx, userId, now, reviewCapacity) : await newWordCandidates(tx, userId, learnCapacity);
-  if (words.length === 0) return null;
-
-  const items = words.map(({ id }, position) => ({ wordId: id, position }));
+  const items = kind === "REVIEW"
+    ? (await reviewCandidates(tx, userId, now, reviewCapacity)).map(({ id: wordId }, position) => ({ wordId, position }))
+    : await newLearnItems(tx, userId, now, learnCapacity);
+  if (!items.length) return null;
   return tx.studySession.create({
     data: { userId, kind, items: { create: items } },
   });
@@ -106,7 +119,7 @@ export function startLearning(userId: string, kind: StudyKind = "LEARN", expecte
   });
 }
 
-function toAnswerResult(submission: StudySubmission, question: Parameters<typeof revealedAnswer>[0]): AnswerResult {
+export function toAnswerResult(submission: StudySubmission, question: Parameters<typeof revealedAnswer>[0]): AnswerResult {
   return {
     correct: submission.correct,
     ...revealedAnswer(question),
@@ -171,6 +184,16 @@ export function recordNewWordPass(tx: Prisma.TransactionClient, userId: string, 
   });
 }
 
+export async function recordLearnItemPass(
+  tx: Prisma.TransactionClient, userId: string, item: { id: string; wordId: string }, now: Date,
+) {
+  if (!await recordTeacherPass(tx, { itemId: item.id, userId, answeredAt: now })) {
+    return recordNewWordPass(tx, userId, item.wordId, now);
+  }
+  await resetReviewAfterTeacherPass(tx, userId, item.wordId, now);
+  return tx.wordProgress.findUniqueOrThrow({ where: { userId_wordId: { userId, wordId: item.wordId } } });
+}
+
 export function submitLearningAnswer(userId: string, input: AnswerInput, kind: StudyKind = "LEARN"): Promise<AnswerResult> {
   return inStudyTransaction(userId, async (tx, now) => {
     const answer = input.action === "answer" ? input.answer : String(input.passed);
@@ -202,7 +225,7 @@ export function submitLearningAnswer(userId: string, input: AnswerInput, kind: S
     if (kind === "REVIEW") {
       progress = await reviewProgress(tx, userId, item.wordId, correct, now);
     } else if (correct) {
-      progress = await recordNewWordPass(tx, userId, item.wordId, now);
+      progress = await recordLearnItemPass(tx, userId, item, now);
     }
     if (correct) {
       await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });

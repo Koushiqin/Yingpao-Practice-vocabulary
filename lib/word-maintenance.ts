@@ -115,6 +115,7 @@ export function removeFromCustomBook(bookId: string, wordId?: string, unitId?: s
       const skipped = await tx.studyItem.updateMany({
         where: {
           id: { in: group.items.map(({ id }) => id) },
+          teacherBatches: { none: {} },
           word: { memberships: { none: { book: { enabled: { some: { userId: demoUserId } } } } } },
         },
         data: { skipped: true },

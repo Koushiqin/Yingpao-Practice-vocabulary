@@ -14,7 +14,8 @@ export default async function TeacherTasksPage() {
       <header className="page-heading"><h1>老师任务</h1></header>
       {tasks.length ? (
         <div className="book-grid">
-          {tasks.map(({ taskId, bookTitle, version, startDay, deadline, startPosition, wordCount, hasStarted }) => (
+          {tasks.map(({ taskId, bookTitle, version, startDay, deadline, startPosition, wordCount, hasStarted,
+            passedCount, todayBatch }) => (
             <article className="book-card" key={taskId}>
               <header>
                 <h2>{bookTitle}</h2>
@@ -27,6 +28,10 @@ export default async function TeacherTasksPage() {
                 </div>
                 <div><dt>开始日</dt><dd><time dateTime={startDay}>{startDay}</time></dd></div>
                 <div><dt>截止日</dt><dd><time dateTime={deadline}>{deadline}</time></dd></div>
+                <div><dt>任务进度</dt><dd>{passedCount} / {wordCount} 词，剩余 {wordCount - passedCount} 词</dd></div>
+                {todayBatch && (
+                  <div><dt>今日批次</dt><dd>{todayBatch.passed} / {todayBatch.total} 词</dd></div>
+                )}
               </dl>
             </article>
           ))}

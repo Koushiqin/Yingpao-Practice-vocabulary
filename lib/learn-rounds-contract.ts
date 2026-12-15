@@ -1,4 +1,4 @@
-import type { AnswerInput, QuestionRef, RevealInput, RevealedAnswer, StudyCard } from "./learning-contract";
+import type { AnswerInput, AnswerResult, QuestionRef, RevealInput, RevealedAnswer, StudyCard } from "./learning-contract";
 
 export type LearnRoundCursor = { sessionId: string; round: number; revision: number };
 
@@ -31,3 +31,5 @@ export type LearnRoundState =
   | (RoundProgress & { phase: "test"; card: RoundTestCard; position: number; roundTotal: number })
   | (RoundProgress & { phase: "mistakes"; mistakes: (RevealedAnswer & { wordId: string; spelling: string })[] })
   | (RoundProgress & { phase: "complete" });
+
+export type LearnRoundResponse = LearnRoundState | { phase: "replayed-answer"; result: AnswerResult };

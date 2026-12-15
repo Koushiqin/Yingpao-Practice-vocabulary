@@ -155,6 +155,7 @@ model TeacherTaskWord {
   wordId   String
   task     TeacherTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
   word     Word        @relation(fields: [wordId], references: [id], onDelete: Restrict)
+  passes   TeacherTaskPass[]
 
   @@id([taskId, position])
   @@unique([taskId, wordId])
@@ -165,9 +166,58 @@ model TeacherTaskRecipient {
   userId String
   task   TeacherTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
   user   User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  batches TeacherTaskBatch[]
+  passes  TeacherTaskPass[]
 
   @@id([taskId, userId])
   @@index([userId])
+}
+
+model TeacherTaskBatch {
+  id        String @id @default(uuid())
+  taskId    String
+  userId    String
+  day       String
+  recipient TeacherTaskRecipient @relation(fields: [taskId, userId], references: [taskId, userId], onDelete: Restrict)
+  words     TeacherTaskBatchWord[]
+  items     TeacherStudyItemBatch[]
+
+  @@unique([taskId, userId, day])
+}
+
+model TeacherTaskBatchWord {
+  batchId  String
+  wordId   String
+  position Int
+  batch    TeacherTaskBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  pass     TeacherTaskPass?
+
+  @@id([batchId, wordId])
+  @@unique([batchId, position])
+}
+
+model TeacherTaskPass {
+  taskId     String
+  userId     String
+  wordId     String
+  batchId    String
+  answeredAt DateTime
+  recipient  TeacherTaskRecipient @relation(fields: [taskId, userId], references: [taskId, userId], onDelete: Restrict)
+  taskWord   TeacherTaskWord @relation(fields: [taskId, wordId], references: [taskId, wordId], onDelete: Restrict)
+  batchWord  TeacherTaskBatchWord @relation(fields: [batchId, wordId], references: [batchId, wordId], onDelete: Restrict)
+
+  @@id([taskId, userId, wordId])
+  @@unique([batchId, wordId])
+}
+
+model TeacherStudyItemBatch {
+  itemId  String
+  batchId String
+  item    StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  batch   TeacherTaskBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@id([itemId, batchId])
+  @@index([batchId])
 }
 
 model BookWord {
@@ -260,6 +310,7 @@ model StudyItem {
   word      Word            @relation(fields: [wordId], references: [id], onDelete: Restrict)
   questions StudyQuestion[]
   roundMembers LearnRoundMember[]
+  teacherBatches TeacherStudyItemBatch[]
 
   @@unique([sessionId, wordId])
   @@index([sessionId, completed, position])

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LearnRoundAction, LearnRoundState, RoundStudyCard } from "../../lib/learn-rounds-contract";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundStudyCard } from "../../lib/learn-rounds-contract";
 import type { RevealedAnswer } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 import { postStudy } from "../../lib/study-client";
@@ -75,8 +75,8 @@ export function RoundsCard({ endpoint, legacyEndpoint }: { endpoint: string; leg
     if (inFlight.current || leavingPage.current) return;
     setError("");
     setPending(true);
-    inFlight.current = postStudy<LearnRoundState>(endpoint, input).then(data => {
-      setState(data);
+    inFlight.current = postStudy<LearnRoundResponse>(endpoint, input).then(data => {
+      if (data.phase !== "replayed-answer") setState(data);
       return true;
     }).catch(failure => {
       setError(failure instanceof Error ? failure.message : "学习请求失败，请重试。");

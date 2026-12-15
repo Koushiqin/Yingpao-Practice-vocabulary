@@ -1,6 +1,6 @@
 import type { LearnRound, Prisma } from "@prisma/client";
-import type { LearnRoundAction, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
-import { countLearnedToday, newWordCandidates, recordNewWordPass, validateStudyAnswer } from "./learning";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
+import { countLearnedToday, newLearnItems, recordLearnItemPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
 import { shuffle } from "./shuffle";
@@ -96,12 +96,12 @@ async function addMembers(tx: Tx, sessionId: string, round: number, itemIds: str
   });
 }
 
-async function createRoundGroup(tx: Tx, userId: string) {
+async function createRoundGroup(tx: Tx, userId: string, now: Date) {
   const { learnCapacity } = await readStudyCapacities(userId, tx);
-  const words = await newWordCandidates(tx, userId, learnCapacity);
-  if (!words.length) return null;
+  const items = await newLearnItems(tx, userId, now, learnCapacity);
+  if (!items.length) return null;
   const session = await tx.studySession.create({
-    data: { userId, kind: "LEARN", items: { create: words.map(({ id }, position) => ({ wordId: id, position })) } },
+    data: { userId, kind: "LEARN", items: { create: items } },
     include: { items: { orderBy: { position: "asc" }, select: { id: true } } },
   });
   const itemIds = session.items.map(({ id }) => id);
@@ -115,7 +115,7 @@ async function resume(tx: Tx, userId: string, now: Date): Promise<LearnRoundStat
     where: { userId, kind: "LEARN", active: true }, include: { roundState: true },
   });
   if (current && !current.roundState) return { phase: "legacy", sessionId: current.id };
-  const round = current?.roundState ?? await createRoundGroup(tx, userId);
+  const round = current?.roundState ?? await createRoundGroup(tx, userId, now);
   return round ? readState(tx, userId, round, now) : { phase: "empty" };
 }
 
@@ -155,7 +155,7 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
   }
   if (!active) return conflict();
   await tx.studySession.update({ where: { id: round.sessionId }, data: { active: null } });
-  const successor = await createRoundGroup(tx, userId);
+  const successor = await createRoundGroup(tx, userId, now);
   // Keep the completed cursor valid so a retry can read the committed outcome.
   await tx.learnRound.update({ where: { sessionId: round.sessionId },
     data: { advanced: true, successorSessionId: successor?.sessionId ?? null } });
@@ -193,7 +193,7 @@ async function navigateRound(tx: Tx, userId: string, input: RoundNavigation, now
   return readState(tx, userId, next, now);
 }
 
-async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction, now: Date) {
+async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction, now: Date): Promise<LearnRoundResponse> {
   const question = await tx.studyQuestion.findFirst({
     where: { id: input.questionId, submissionId: input.submissionId, item: { session: { userId, kind: "LEARN" } } },
     include: {
@@ -202,7 +202,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     },
   });
   const round = question?.item.session.roundState;
-  if (!question || !round || !question.item.session.active) return conflict();
+  if (!question || !round) return conflict();
   const { item, submission } = question;
   const options = readOptions(question.options);
   if (submission) {
@@ -210,9 +210,12 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
       input.action === "self-assess" && options.length === 0 && submission.answer === String(input.passed)
       || input.action === "answer" && options.length > 0 && submission.answer === input.answer
     );
-    return sameAnswer ? readState(tx, userId, round, now) : conflict();
+    if (!sameAnswer) return conflict();
+    if (!item.session.active) return { phase: "replayed-answer", result: toAnswerResult(submission, question) };
+    return readState(tx, userId, round, now);
   }
-  if (round.phase !== "test" || item.completed || item.skipped || item.word.meaningVersion !== question.meaningVersion) {
+  if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
+    || item.word.meaningVersion !== question.meaningVersion) {
     return conflict();
   }
   const members = await membersFor(tx, round);
@@ -229,7 +232,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
 
   validateStudyAnswer(input, options, question.revealedAt);
   const correct = isCorrectStudyAnswer(input, question.meaning);
-  const progress = correct ? await recordNewWordPass(tx, userId, item.wordId, now) : null;
+  const progress = correct ? await recordLearnItemPass(tx, userId, item, now) : null;
   if (correct) await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
   const hasNext = testOrder(members).some(member => member.questionId !== question.id && !member.question?.submission);
   const phase = hasNext ? "test" : !correct || wrongMembers(members).length ? "mistakes" : "complete";
@@ -245,7 +248,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   return readState(tx, userId, await updateRound(tx, round, { phase }), now);
 }
 
-export function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundState> {
+export function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
   return inStudyTransaction(userId, (tx, now) => {
     if (input.action === "resume") return resume(tx, userId, now);
     return "sessionId" in input ? navigateRound(tx, userId, input, now) : actOnQuestion(tx, userId, input, now);

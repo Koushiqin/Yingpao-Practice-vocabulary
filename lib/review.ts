@@ -70,3 +70,31 @@ export async function reviewProgress(tx: Prisma.TransactionClient, userId: strin
     data: nextPassedReview(progress, now),
   });
 }
+
+export async function resetReviewAfterTeacherPass(
+  tx: Prisma.TransactionClient, userId: string, wordId: string, answeredAt: Date,
+): Promise<void> {
+  const reset = { stage: 0, pendingRetest: false, dueOn: learningDay(answeredAt, 1, "Asia/Shanghai") };
+  await tx.wordProgress.upsert({
+    where: { userId_wordId: { userId, wordId } },
+    create: { userId, wordId, firstLearnedAt: answeredAt, ...reset },
+    update: reset,
+  });
+
+  const session = await tx.studySession.findFirst({
+    where: { userId, kind: "REVIEW", active: true },
+    select: { id: true },
+  });
+  if (!session) return;
+  const removed = await tx.studyItem.updateMany({
+    where: { sessionId: session.id, wordId, completed: false, skipped: false },
+    data: { skipped: true },
+  });
+  if (!removed.count) return;
+
+  const remaining = await tx.studyItem.findFirst({
+    where: { sessionId: session.id, completed: false, skipped: false },
+    select: { id: true },
+  });
+  if (!remaining) await tx.studySession.update({ where: { id: session.id }, data: { active: null } });
+}
