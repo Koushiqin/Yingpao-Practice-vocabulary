@@ -51,6 +51,9 @@ export default async function TeacherTasksPage() {
                 ))}
               </dl>
               {overdue && <p>已逾期，<Link href={routes.learn}>继续补学</Link></p>}
+              {!overdue && todayPlanned > 0 && <Link href={routes.learn}>开始学习</Link>}
+              {!overdue && (olderBatches.some(batch => batch.remaining > 0)
+                || (todayBatch && todayBatch.passed < todayBatch.total)) && <Link href={routes.learn}>继续学习</Link>}
             </article>
           ))}
         </div>

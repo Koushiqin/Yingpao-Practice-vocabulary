@@ -65,7 +65,9 @@ export async function runBrowser(script, origin, workspace, database, args = [],
   }
 }
 
-export async function withTestServer({ label, basePath = "", overrides = {} }, verify) {
+export async function withTestServer({
+  label, basePath = "", overrides = {}, prepare, readyPath = "/books",
+}, verify) {
   await mkdir(scratch, { recursive: true });
   const workspace = await mkdtemp(join(scratch, "verify-" + label + "-"));
   let server;
@@ -85,6 +87,7 @@ export async function withTestServer({ label, basePath = "", overrides = {} }, v
     for (const path of ["app", "lib", "next.config.ts", "tsconfig.json", "package.json", "public"]) {
       await cp(join(root, path), join(workspace, path), { recursive: true });
     }
+    await prepare?.({ workspace, database });
     server = spawn(process.execPath, [
       require.resolve("next/dist/bin/next"), "dev", workspace, "--webpack", "--hostname", "127.0.0.1", "--port", "0",
     ], {
@@ -104,7 +107,7 @@ export async function withTestServer({ label, basePath = "", overrides = {} }, v
       if (launchError || server.exitCode !== null || server.signalCode !== null) break;
       origin ??= output.match(/http:\/\/127\.0\.0\.1:[1-9]\d*/)?.[0];
       if (origin) {
-        const response = await fetch(origin + basePath + "/books", { signal: AbortSignal.timeout(5000) }).catch(() => null);
+        const response = await fetch(origin + basePath + readyPath, { signal: AbortSignal.timeout(5000) }).catch(() => null);
         if (response?.ok) break;
       }
       await sleep(200);

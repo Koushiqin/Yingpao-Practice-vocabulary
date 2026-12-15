@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { withBrowser } from "./verification-browser.mjs";
+import { browseAndStartRound, passRound } from "./verify-learning-round-browser.mjs";
+import { withTestServer } from "./verification-server.mjs";
+
+const start = "2026-12-11T15:59:00Z";
+const nextDay = "2026-12-11T16:01:00Z";
+const ids = { alice: "acceptance-alice", bob: "acceptance-bob" };
+const tokens = { alice: randomUUID(), bob: randomUUID(), publisher: randomUUID() };
+const task = {
+  taskId: "acceptance-shanghai-pair", bookId: "acceptance-book", version: "fixture-v1",
+  startPosition: 1, wordCount: 2, plannedDays: 1, startDay: "2026-12-11",
+  publishedAt: "2026-12-10T02:00:00Z", studentIds: [ids.alice],
+};
+const vocabulary = [
+  { id: "acceptance-first", spelling: "acceptancefirst", meaning: "验收第一词" },
+  { id: "acceptance-second", spelling: "acceptancesecond", meaning: "验收第二词" },
+];
+const meanings = Object.fromEntries(vocabulary.map(({ spelling, meaning }) => [spelling, meaning]));
+const refs = ({ questionId, submissionId }) => ({ questionId, submissionId });
+const cursor = ({ sessionId, round, revision }) => ({ sessionId, round, revision });
+const who = name => "vocab-acceptance-student=" + tokens[name];
+
+async function replaceInStage(path, edits) {
+  let source = await readFile(path, "utf8");
+  for (const [before, after] of edits) {
+    assert.equal(source.split(before).length, 2, "Fixture hook changed: " + path);
+    source = source.replace(before, () => after);
+  }
+  await writeFile(path, source);
+}
+
+async function prepare({ workspace, database }) {
+  // This adapter exists only in the temporary loopback copy. The application
+  // continues to require the real host resolver and authorizer when deployed.
+  const clockFile = join(workspace, "acceptance-clock");
+  await writeFile(clockFile, start);
+  await writeFile(join(workspace, "lib", "acceptance-clock.ts"),
+    'import { readFileSync } from "node:fs";\nexport const acceptanceNow = () => new Date(readFileSync('
+    + JSON.stringify(clockFile) + ', "utf8"));\n');
+  await replaceInStage(join(workspace, "lib", "student-identity.ts"), [
+    ['import { notFound } from "next/navigation";', 'import { notFound } from "next/navigation";\nimport { cookies } from "next/headers";'],
+    ["  if (!identity?.userId.trim())", "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
+      + "  const fixtureId = token === " + JSON.stringify(tokens.alice) + " ? " + JSON.stringify(ids.alice)
+      + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob) + " : undefined;\n"
+      + "  if (fixtureId) return resolveOrCreateStudent(db, fixtureId);\n  if (!identity?.userId.trim())"],
+  ]);
+  await replaceInStage(join(workspace, "lib", "host-teacher-tasks.ts"), [
+    ["  return (await hostAuthorizers.getStore()?.(request)) === true;",
+      "  return request.headers.get(\"authorization\") === " + JSON.stringify("Bearer " + tokens.publisher) + ";"],
+  ]);
+  for (const [file, path, before, after] of [
+    ["lib/sessions.ts", "./acceptance-clock", "return work(tx, new Date());", "return work(tx, acceptanceNow());"],
+    ["app/page.tsx", "../lib/acceptance-clock", "const now = new Date();", "const now = acceptanceNow();"],
+    ["app/teacher-tasks/page.tsx", "../../lib/acceptance-clock", "const now = new Date();", "const now = acceptanceNow();"],
+  ]) {
+    const filenames = join(workspace, ...file.split("/"));
+    await replaceInStage(filenames, [[before, after]]);
+    const code = await readFile(filenames, "utf8");
+    await writeFile(filenames, 'import { acceptanceNow } from ' + JSON.stringify(path) + ';\n' + code.replace(/^\uFEFF/, ""));
+  }
+
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare('INSERT INTO "Book" ("id", "title", "kind") VALUES (?, ?, ?)').run(task.bookId, "验收词书", "SYSTEM");
+    db.prepare('INSERT INTO "TeacherBookVersion" VALUES (?, ?, ?)').run(task.bookId, task.version, "验收词书");
+    for (const [index, word] of vocabulary.entries()) {
+      db.prepare('INSERT INTO "Word" ("id", "spelling", "meaning", "meaningZh") VALUES (?, ?, ?, ?)')
+        .run(word.id, word.spelling, word.meaning, word.meaning);
+      db.prepare('INSERT INTO "BookWord" VALUES (?, ?)').run(task.bookId, word.id);
+      db.prepare('INSERT INTO "TeacherBookVersionWord" ("bookId", "version", "position", "wordId") VALUES (?, ?, ?, ?)')
+        .run(task.bookId, task.version, index + 1, word.id);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function transport(origin) {
+  async function request(path, { student, body, publisher = false, status = 200 } = {}) {
+    const response = await fetch(origin + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(student ? { cookie: who(student) } : {}),
+        ...(publisher ? { authorization: "Bearer " + tokens.publisher } : {}),
+      },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+    });
+    const text = await response.text();
+    assert.equal(response.status, status, path + ": " + text.slice(0, 350));
+    return path.startsWith("/api/") ? JSON.parse(text) : text.replace(/<!--.*?-->/gs, "");
+  }
+  return {
+    request,
+    page: (path, student = "alice") => request(path, { student }),
+    post: (path, body, student = "alice", status) => request(path, { student, body, status }),
+    sync: (body = task, status) => request("/api/host/teacher-tasks", { publisher: true, body, status }),
+  };
+}
+
+async function verifyFlow({ origin, workspace, database }, browser) {
+  const { request, page, post, sync } = transport(origin);
+  const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
+  const review = (body = { action: "start" }, status) => post("/api/review", body, "alice", status);
+  const switchStudent = async name => {
+    const result = await browser.command("Network.setCookie", {
+      name: "vocab-acceptance-student", value: tokens[name], url: origin, httpOnly: true,
+    });
+    assert.equal(result.success, true);
+  };
+  await request("/api/host/teacher-tasks", { body: task, status: 401 });
+  const published = await sync();
+  assert.equal(published.taskId, task.taskId);
+  const view = await page("/teacher-tasks");
+  assert.match(view, /验收词书/);
+  assert.match(view, /今日计划 2 词，尚未开始/);
+  assert.ok(/href="\/learn"[^>]*>开始学习/.test(view), "The task page must link to learning");
+  assert.match(await page("/teacher-tasks", "bob"), /暂无老师任务/);
+  if (browser) {
+    await switchStudent("bob");
+    await browser.navigate("/teacher-tasks");
+    await browser.visible("暂无老师任务");
+    await switchStudent("alice");
+  }
+
+  // Make the first assigned word a previously learned, due word.
+  const db = new DatabaseSync(database);
+  try {
+    db.prepare(`INSERT INTO "WordProgress" ("userId", "wordId", "firstLearnedAt", "dueOn", "stage")
+      SELECT "id", ?, ?, ?, 2 FROM "User" WHERE "hostStudentId" = ?`)
+      .run(vocabulary[0].id, Date.parse("2026-12-01T01:00:00Z"), "2026-12-11", ids.alice);
+  } finally {
+    db.close();
+  }
+  await post("/api/sessions", { action: "capacity", kind: "LEARN", capacity: 1 });
+  const oldReview = (await review()).card;
+  assert.equal(oldReview.wordId, vocabulary[0].id);
+  const oldReviewAnswer = { action: "answer", ...refs(oldReview), answer: vocabulary[0].meaning };
+
+  async function finishWord(expected) {
+    if (browser) {
+      await browseAndStartRound(browser, round, card => assert.equal(card.wordId, expected.id));
+    } else {
+      const state = await round();
+      assert.equal(state.card.wordId, expected.id);
+      await round({ action: "start-test", ...cursor(state) });
+    }
+    const { card } = await round();
+    const answer = card.mode === "choice"
+      ? { action: "answer", ...refs(card), answer: expected.meaning }
+      : { action: "self-assess", ...refs(card), passed: true };
+    await round(answer, "bob", 409);
+    if (browser) await passRound(browser, round, meanings);
+    else {
+      if (card.mode === "self-assessment") await round({ action: "reveal", ...refs(card) });
+      await round(answer);
+    }
+    assert.equal((await round()).phase, "complete");
+    return answer;
+  }
+
+  if (browser) {
+    browser.setScenario("老师任务页进入第一组");
+    await browser.navigate("/teacher-tasks");
+    await browser.visible("今日计划 2 词，尚未开始");
+    const href = await browser.evaluate(() => Array.from(document.links)
+      .find(link => link.textContent.trim() === "开始学习")?.getAttribute("href"));
+    assert.equal(href, "/learn");
+    await browser.navigate(href);
+    await browser.visible("学习 1 / 1");
+  }
+
+  const firstAnswer = await finishWord(vocabulary[0]);
+  await review(oldReviewAnswer, 409);
+  assert.equal((await review()).card, null);
+  assert.match(await page("/teacher-tasks"), /1 \/ 2 词，剩余 1 词/);
+  assert.deepEqual(await sync(), published);
+  assert.match(await page("/teacher-tasks"), /1 \/ 2 词，剩余 1 词/);
+
+  // Move just past midnight Shanghai time, while preserving the original batch.
+  await writeFile(join(workspace, "acceptance-clock"), nextDay);
+  assert.match(await page("/teacher-tasks"), /先续做昨日剩余 1 词/);
+  if (browser) {
+    browser.setScenario("刷新后续旧批次并从首页重新进入");
+    await browser.navigate("/learn");
+    await browser.visible("本组完成");
+    await browser.click("再学一组");
+    await browser.visible("学习 1 / 1");
+  } else {
+    await round({ action: "next-group", ...cursor(await round()) });
+  }
+  const replay = await round(firstAnswer);
+  assert.equal(replay.phase, "replayed-answer");
+  assert.equal(replay.result.firstLearnedAt, "2026-12-01T01:00:00.000Z");
+  assert.equal(replay.result.dueOn, "2026-12-12");
+  await finishWord(vocabulary[1]);
+  assert.equal((await round()).dailyPlan.status, "complete");
+  assert.match(await page("/teacher-tasks"), /2 \/ 2 词，已补完/);
+  assert.equal((await review()).card.wordId, vocabulary[0].id);
+  await page("/");
+  assert.equal((await round()).dailyPlan.status, "complete");
+
+  if (browser) {
+    await browser.visible("今日学习完成");
+    await browser.navigate("/learn");
+    await browser.visible("今日学习完成");
+    await browser.navigate("/");
+    await browser.visible("学新词");
+    await browser.navigate("/learn");
+    await browser.visible("今日学习完成");
+  }
+  console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
+}
+
+const httpOnly = process.argv.includes("--http-only");
+await withTestServer({
+  label: "teacher-tasks", overrides: { VOCAB_IDENTITY_MODE: "host" },
+  readyPath: "/templates/wordbook.xlsx", prepare,
+}, async context => {
+  if (httpOnly) return verifyFlow(context);
+  return withBrowser(context.origin, context.workspace, browser => verifyFlow(context, browser));
+});
