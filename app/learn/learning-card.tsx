@@ -57,19 +57,19 @@ function Explanation({ meaning, explanation }: { meaning: string; explanation?: 
 }
 
 type LearningCardProps = { endpoint: string } & (
-  | { sessionsEndpoint: string; review: true; legacy?: never }
-  | { sessionsEndpoint?: never; review?: false; legacy: { sessionId: string; resumeRounds: () => void } }
+  | { review: true; legacy?: never }
+  | { review?: false; legacy: { sessionId: string; resumeRounds: () => void } }
 );
 
-export function LearningCard({ endpoint, sessionsEndpoint, review = false, legacy }: LearningCardProps) {
+export function LearningCard({ endpoint, review = false, legacy }: LearningCardProps) {
   const router = useRouter();
   const legacySessionId = legacy?.sessionId;
   const [state, setState] = useState<LearningState | null>(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AnswerResult | null>(null);
+  const [reviewResultPending, setReviewResultPending] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(true);
-  const [ended, setEnded] = useState(false);
   const busy = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
@@ -84,9 +84,9 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
         ? { action: "resume-legacy", sessionId: legacySessionId }
         : { action: "start" });
       setState(data);
-      setEnded(false);
       setTesting(false);
       setResult(null);
+      setReviewResultPending(null);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "载入失败，请重试。");
     } finally {
@@ -97,9 +97,28 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (result) feedback.current?.focus();
+    if (result && reviewResultPending === null) feedback.current?.focus();
     else heading.current?.focus();
-  }, [result, testing, review, state?.card?.questionId, state?.card?.meaning]);
+  }, [result, reviewResultPending, testing, review, state?.card?.questionId, state?.card?.meaning]);
+
+  async function completeReview() {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    try {
+      const response = await fetch(endpoint, { cache: "no-store" });
+      if (!response.ok) throw new Error();
+      const { pending }: { pending: number } = await response.json();
+      if (!Number.isSafeInteger(pending) || pending < 0) throw new Error();
+      setReviewResultPending(pending);
+    } catch {
+      setError("读取待复习数量失败，请重试。");
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
 
   async function submit(input: AnswerInput) {
     if (busy.current) return;
@@ -135,27 +154,9 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
     }
   }
 
-  async function endGroup(sessionId: string) {
-    if (busy.current || !sessionsEndpoint) return;
-    busy.current = true;
-    setPending(true);
-    setError("");
-    try {
-      await postStudy(sessionsEndpoint, { action: "end", kind: review ? "REVIEW" : "LEARN", sessionId });
-      setState(null);
-      setResult(null);
-      setTesting(false);
-      setEnded(true);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "结束学习组失败，请重试。");
-    } finally {
-      busy.current = false;
-      setPending(false);
-    }
-  }
-
   const card = state?.card;
-  const sessionId = state?.sessionId;
+  const finishedReview = review && result?.finished;
+  const canSaveAndReturn = legacy || (review && state?.sessionId != null && !result?.finished);
   return (
     <section className="study-sheet book-card" aria-label={review ? "到期复习" : "新词学习"}>
       {state && (
@@ -167,28 +168,34 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
       {error && (
         <div className="notice" role="alert">
           <p>{error}</p>
-          <button className="study-option" type="button" disabled={pending} onClick={legacy?.resumeRounds ?? load}>
-            {legacy ? "重新读取学习进度" : "重新载入题目"}
-          </button>
+          {!finishedReview && (
+            <button className="study-option" type="button" disabled={pending} onClick={legacy?.resumeRounds ?? load}>
+              {legacy ? "重新读取学习进度" : "重新载入题目"}
+            </button>
+          )}
         </div>
       )}
-      {!state && !ended && pending && <p role="status">正在载入词卡…</p>}
-      {ended && (
-        <div className="study-step">
-          <h2 role="status">本组已结束</h2>
-          <div className="study-actions">
-            <button className="button" type="button" disabled={pending} onClick={load}>开始下一组</button>
-            <Link href={routes.home} prefetch={false}>返回首页</Link>
-          </div>
-        </div>
-      )}
+      {!state && pending && <p role="status">正在载入词卡…</p>}
       {state && !card && (
         <div className="study-step">
           <h2>{review ? reviewEmptyMessage(state.reviewComplete === true) : "暂无待学新词"}</h2>
           {review ? <Link href={routes.learn}>学新词</Link> : <Link href={routes.books}>查看词书</Link>}
         </div>
       )}
-      {card && result && (
+      {reviewResultPending !== null && (
+        <div className="study-step">
+          <h2 ref={heading} tabIndex={-1}>{reviewResultPending > 0 ? "本组已结束" : "今日复习计划已完成"}</h2>
+          <div className="study-actions">
+            {reviewResultPending > 0 ? (
+              <button className="button" type="button" disabled={pending} onClick={load}>
+                {error ? "重试下一组" : "下一组复习"}
+              </button>
+            ) : <Link className="button" href={routes.learn}>学习新词</Link>}
+            <Link href={routes.home}>返回首页</Link>
+          </div>
+        </div>
+      )}
+      {card && result && reviewResultPending === null && (
         <div className="study-step">
           <div className="notice" role="status" tabIndex={-1} ref={feedback}>
             <h2>{card.mode === "self-assessment"
@@ -203,10 +210,10 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
             ) : <p>本组稍后会再次测试这个词。</p>}
           </div>
           <div className="study-actions">
-            <button className="button" type="button" disabled={pending} onClick={result.finished && legacy ? legacy.resumeRounds : load}>
-              {result.finished ? (review ? "继续复习" : "再学一组") : "继续本组"}
+            <button className="button" type="button" disabled={pending}
+              onClick={finishedReview ? completeReview : result.finished && legacy ? legacy.resumeRounds : load}>
+              {finishedReview ? "完成" : result.finished ? "再学一组" : "继续本组"}
             </button>
-            {review && <Link href={routes.home} prefetch={false}>返回首页</Link>}
           </div>
         </div>
       )}
@@ -270,16 +277,11 @@ export function LearningCard({ endpoint, sessionsEndpoint, review = false, legac
           <button className="button" type="button" disabled={pending} onClick={() => setTesting(true)}>开始测试</button>
         </div>
       ))}
-      {legacy ? (
+      {canSaveAndReturn && (
         <div className="study-step">
-          <button type="button" disabled={pending} onClick={() => { if (!busy.current) router.push(routes.home); }}>
+          <button className={review ? "study-option" : undefined} type="button" disabled={pending}
+            onClick={() => { if (!busy.current) router.push(routes.home); }}>
             保存进度并返回
-          </button>
-        </div>
-      ) : sessionId && !result?.finished && (
-        <div className="study-step">
-          <button className="study-option" type="button" disabled={pending} onClick={() => endGroup(sessionId)}>
-            结束本组
           </button>
         </div>
       )}

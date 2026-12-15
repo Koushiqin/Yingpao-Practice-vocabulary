@@ -1,5 +1,31 @@
 ﻿import assert from "node:assert/strict";
 
+export function readDetailManagement(evaluate) {
+  return evaluate(() => {
+    const header = document.querySelector("header.page-heading");
+    const title = header.querySelector("h1");
+    const status = title.nextElementSibling;
+    const headerTop = header.getBoundingClientRect().top;
+    const buttons = [...header.querySelectorAll("button")].filter(button => button.getClientRects().length);
+    return {
+      labels: buttons.map(button => button.textContent.trim()),
+      positions: buttons.map(button => {
+        const { left, top } = button.getBoundingClientRect();
+        return { left, top: top - headerTop };
+      }),
+      status: status.textContent,
+      smallerStatus: parseFloat(getComputedStyle(status).fontSize) < parseFloat(getComputedStyle(title).fontSize),
+    };
+  });
+}
+
+export function assertManagementRow({ labels, positions }, expected) {
+  assert.deepEqual(labels, expected, "词书详情标题区的操作顺序");
+  assert.ok(positions.every(({ top }) => top === positions[0].top), "桌面操作应同行");
+  assert.ok(positions.every(({ left }, index) => index === 0 || left > positions[index - 1].left),
+    "桌面操作应从左到右排列");
+}
+
 // Hold a single API response so return attempts can be exercised during an actual form submission.
 export async function verifyDetailWrites({ api, click, evaluate, fill, navigate, respondToDialog, until, visible }, basePath = "") {
   const { id } = await api("/api/books", { action: "create", title: "详情写入验收" });
@@ -10,9 +36,17 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
     await until("返回列表", async () => await path() === "/books");
   }
   async function blocked(text, expected = detail) {
+    const { positions } = await readDetailManagement(evaluate);
     await click("保存并返回");
     await visible(text);
     assert.equal(await path(), expected);
+    assert.deepEqual((await readDetailManagement(evaluate)).positions, positions, "提示出现时操作位置应保持不变");
+    assert.ok(await evaluate(text => {
+      const header = document.querySelector("header.page-heading");
+      const feedback = [...header.querySelectorAll('[role="status"]')].find(element => element.textContent.includes(text));
+      return feedback && [...header.querySelectorAll("button")].every(button =>
+        !button.getClientRects().length || feedback.getBoundingClientRect().top >= button.getBoundingClientRect().bottom);
+    }, text), "拦截提示应独占管理按钮下方一行");
   }
   async function hold(method, action, {
     fail = false, failureText = "临时写入失败", page = detail, whilePending = () => blocked("正在保存", page),
@@ -34,23 +68,10 @@ export async function verifyDetailWrites({ api, click, evaluate, fill, navigate,
     if (fail) await visible(failureText);
   }
   async function assertManagement(enabled) {
-    const expected = [enabled ? "停用词书" : "启用词书", "修改名称", "删除词书"];
-    const state = await evaluate(expected => {
-      const title = document.querySelector("h1");
-      const status = title.nextElementSibling;
-      const buttons = [...document.querySelectorAll("header.page-heading button")]
-        .filter(button => expected.includes(button.textContent.trim()));
-      const positions = buttons.map(button => button.getBoundingClientRect());
-      return {
-        labels: buttons.map(button => button.textContent.trim()),
-        status: status.textContent,
-        smallerStatus: parseFloat(getComputedStyle(status).fontSize) < parseFloat(getComputedStyle(title).fontSize),
-        sameRow: positions.every(position => position.top === positions[0].top),
-        leftToRight: positions.every((position, index) => index === 0 || position.left > positions[index - 1].left),
-      };
-    }, expected);
-    assert.deepEqual(state, { labels: expected, status: enabled ? "已启用" : "未启用",
-      smallerStatus: true, sameRow: true, leftToRight: true });
+    const state = await readDetailManagement(evaluate);
+    assertManagementRow(state, [enabled ? "停用词书" : "启用词书", "保存并返回", "修改名称", "删除词书"]);
+    assert.equal(state.status, enabled ? "已启用" : "未启用");
+    assert.equal(state.smallerStatus, true);
   }
   await navigate(detail);
   await assertManagement(false);

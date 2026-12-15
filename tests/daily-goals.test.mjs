@@ -53,7 +53,7 @@ test("每日目标和连续天数按实际通过的上海学习日计算", async
   };
 
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-02-01T15:58:00Z") });
-  assert.match(await home(), /设置每日新词目标/);
+  assert.match(await home(), /href="\/settings"[^>]*>设置每日新词目标<\/a>/);
   assert.deepEqual(await changeGoal(2), { goal: 2 });
   for (const invalid of [0, -1, 1.5, "2", 2_147_483_648]) await changeGoal(invalid, 400);
   assert.match(await settingsHtml(), /name="dailyGoal"[^>]+value="2"/);
@@ -75,7 +75,9 @@ test("每日目标和连续天数按实际通过的上海学习日计算", async
   const firstPass = selfAssess(next, true);
   const result = await post(learn, firstPass);
   assert.deepEqual(await post(learn, firstPass), result);
-  assert.match(await stats(1, 0, 0, 1), /每日新词目标.*1.*2/);
+  const workingTowardGoal = await stats(1, 0, 0, 1);
+  assert.match(workingTowardGoal.replace(/<(?!\/?p\b)[^>]+>/g, ""),
+    /<p[^>]*>今日已学 1 个词 · 每日新词目标 1 \/ 2 个词<\/p>/);
   assert.doesNotMatch(await home(), /今日新词目标已完成/);
   assert.deepEqual(await changeGoal(1), { goal: 1 });
   assert.match(await stats(1, 0, 0, 1), /今日新词目标已完成/);

@@ -82,7 +82,7 @@ test("教师任务接入使用的学生身份隔离", async t => {
   await t.test("已学词、到期复习和学习设置均跟随当前学生", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2090-01-01T04:00:00Z") });
     const { GET: learned } = await import("../app/api/learned/route.ts");
-    const { POST: review } = await import("../app/api/review/route.ts");
+    const { GET: reviewPending, POST: review } = await import("../app/api/review/route.ts");
     const { GET: readSettings, POST: updateSettings } = await import("../app/api/sessions/route.ts");
     const data = async responsePromise => {
       const response = await responsePromise;
@@ -95,6 +95,14 @@ test("教师任务接入使用的学生身份隔离", async t => {
     const bobLearned = await data(asStudent("host-bob", () => learned(learnedRequest)));
     assert.equal(aliceLearned.items.length, 1);
     assert.deepEqual(bobLearned.items, []);
+
+    const reviewRequest = new Request("http://localhost/api/review");
+    assert.equal((await reviewPending(reviewRequest)).status, 401);
+    for (const [hostId, pending] of [["host-alice", 1], ["host-bob", 0]]) {
+      const response = await asStudent(hostId, () => reviewPending(reviewRequest));
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await data(response), { pending });
+    }
 
     const aliceReview = await data(asStudent("host-alice", () => post(review, { action: "start" })));
     const bobReview = await data(asStudent("host-bob", () => post(review, { action: "start" })));

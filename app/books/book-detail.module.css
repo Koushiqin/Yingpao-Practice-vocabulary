@@ -2,6 +2,25 @@
 .title { margin-bottom: .75rem; }
 .manage { align-items: flex-start; }
 .renameHeading { display: flex; justify-content: space-between; align-items: baseline; gap: .75rem; }
+.renameInput {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-background);
+  color: var(--color-text);
+  font: inherit;
+}
+.renameInput:focus-visible { outline: 3px solid var(--color-primary); outline-offset: 2px; }
+.renameActions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
+.renameActions > .renameButton {
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary-text);
+  color: var(--color-primary);
+}
+.renameActions > .renameButton:enabled:hover { background: var(--color-status-background); }
 .manualHeading { margin-bottom: .75rem; }
 :global(.book-detail) dl > .row {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);

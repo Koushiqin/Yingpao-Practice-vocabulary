@@ -2,16 +2,20 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { withBrowser } from "./verification-browser.mjs";
-import { verifyDetailWrites } from "./verify-book-detail.mjs";
+import { assertManagementRow, readDetailManagement, verifyDetailWrites } from "./verify-book-detail.mjs";
 import { browseAndStartRound, passRound } from "./verify-learning-round-browser.mjs";
 
-const [origin, workspace, database] = process.argv.slice(2);
+const [origin, workspace, database, basePath = ""] = process.argv.slice(2);
 assert.match(origin ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
 assert.equal(resolve(database), resolve(workspace, "browser.db"));
+assert.ok(["", "/vocabulary"].includes(basePath));
 
 await withBrowser(origin, workspace, async ({
-  until, buttonPresent, evaluate, navigate, visible, row, click, fill, api, setScenario, respondToDialog, command,
+  until, buttonPresent, evaluate, navigate: navigateTo, visible, row, click, fill,
+  api: request, setScenario, respondToDialog, command,
 }) => {
+  const navigate = path => navigateTo(basePath + path);
+  const api = (path, body) => request(basePath + path, body);
   const manualForm = 'form[aria-label="添加词条"]';
   async function edit(spelling, meaning, language) {
     await click("编辑 " + spelling + " 的释义");
@@ -26,6 +30,7 @@ await withBrowser(origin, workspace, async ({
   await api("/api/books", { action: "set-enabled", bookId: "sat", enabled: false });
   const detail = "/books/" + book.id;
   await navigate("/books/sat");
+  assertManagementRow(await readDetailManagement(evaluate), ["启用词书", "保存并返回"]);
   await row(".book-detail", "predict", "预测");
   assert.ok(await evaluate(() => [...document.querySelectorAll(".book-detail dl > div")].every(entry =>
     entry.querySelector("dt strong") && entry.querySelectorAll("dd").length === 2 && !entry.querySelector("button"))));
@@ -128,7 +133,7 @@ await withBrowser(origin, workspace, async ({
   assert.equal(await evaluate(() => document.querySelector('.book-detail [aria-label="编辑 predict 的释义"]') === null), true);
   assert.ok(await evaluate(() => Boolean(document.querySelector('.book-detail [aria-label="移除词条 predict"]'))));
   setScenario("独立草稿、写入挂起、错误和分页回退");
-  await verifyDetailWrites({ api, click, evaluate, fill, navigate, respondToDialog, until, visible });
+  await verifyDetailWrites({ api, click, evaluate, fill, navigate, respondToDialog, until, visible }, basePath);
 
   setScenario("系统词搜索桌面对齐与窄屏长释义");
   const longMeaning = "unbrokenmeaning".repeat(18);
@@ -159,10 +164,18 @@ await withBrowser(origin, workspace, async ({
       return window.innerWidth === 390 && document.documentElement.scrollWidth <= 390 &&
         action.closest("dd").textContent.includes(meaning) && bounds.left >= 0 && bounds.right <= 390;
     }, longMeaning));
+    const management = await readDetailManagement(evaluate);
+    assert.deepEqual(management.labels, ["停用词书", "保存并返回", "修改名称", "删除词书"]);
+    assert.ok(management.positions.at(-1).top > management.positions[0].top, "窄屏管理按钮应换行");
+    assert.ok(management.positions.every(({ top, left }, index, positions) => {
+      const previous = positions[index - 1];
+      return !previous || top > previous.top || (top === previous.top && left > previous.left);
+    }), "换行后管理按钮应保持阅读顺序");
   } finally {
     setMeaning.run(original.meaning, "system-clarify");
     fixtures.close();
     await command("Emulation.clearDeviceMetricsOverride");
   }
+  console.log(`Review 3 Task 02 ${basePath || "/"}: system and custom book actions, narrow layout, draft and pending return guards.`);
   console.log("01 browser verification passed: capture, learning, legacy edits, review, system-word reuse.");
 });

@@ -4,7 +4,7 @@ import { bookPageNumber, getBook, getBookUnits } from "../../../lib/books";
 import { requirePageStudent } from "../../../lib/student-identity";
 import { readExamples } from "../../../lib/questions";
 import { MeaningEditor } from "../../learned/meaning-editor";
-import { BookDetailControls } from "../book-detail-controls";
+import { BookDetailControls, BookDetailReturnButton, BookDetailReturnFeedback } from "../book-detail-controls";
 import styles from "../book-detail.module.css";
 import { BookForm } from "../book-form";
 import { BookRemoval } from "../book-removal";
@@ -61,9 +61,11 @@ export default async function BookPage({ params, searchParams }: Props) {
       <div className={styles.title}><h1>{book.title}</h1><span role="status">{book.enabled ? "已启用" : "未启用"}</span></div>
       <div className={styles.manage}>
         <BookForm action="set-enabled" endpoint={endpoint} bookId={id} enabled={book.enabled} />
+        <BookDetailReturnButton />
         {custom && <RenameBookDialog endpoint={endpoint} bookId={id} title={book.title} />}
         {custom && <BookRemoval endpoint={endpoint} bookId={id} target={{ title: book.title }} afterRemoval="/books" />}
       </div>
+      <BookDetailReturnFeedback />
     </header>
     {custom && <>
       <BookForm action="add-word" endpoint={endpoint} bookId={id} />

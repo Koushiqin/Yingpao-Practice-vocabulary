@@ -90,12 +90,13 @@ export function RenameBookDialog({ endpoint, bookId, title }: { endpoint: string
         <button type="button" aria-label="关闭" disabled={pending} onClick={close}>×</button>
       </div>
       <form className="book-form" onSubmit={submit}>
-        <label>词书名称 <input ref={input} name="title" value={draft} required readOnly={pending}
-          onChange={event => setDraft(event.target.value)} /></label>
+        <input ref={input} name="title" aria-label="词书名称" placeholder="请输入词书名称"
+          className={detailStyles.renameInput} value={draft} required readOnly={pending}
+          onChange={event => setDraft(event.target.value)} />
         {error && <p role="alert">{error}</p>}
-        <div className={dialogStyles.actions}>
-          <button type="submit" className="button" disabled={pending}>确认</button>
-          <button type="button" className="button" disabled={pending} onClick={close}>取消</button>
+        <div className={detailStyles.renameActions}>
+          <button type="submit" className={`button ${detailStyles.renameButton}`} disabled={pending}>确认</button>
+          <button type="button" className={`button ${detailStyles.renameButton}`} disabled={pending} onClick={close}>取消</button>
         </div>
       </form>
     </dialog>

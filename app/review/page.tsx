@@ -14,7 +14,7 @@ export default async function ReviewPage() {
       <header className="page-heading">
         <h1>到期复习</h1>
       </header>
-      <LearningCard endpoint={basePath + "/api/review"} sessionsEndpoint={basePath + "/api/sessions"} review />
+      <LearningCard endpoint={basePath + "/api/review"} review />
     </>
   );
 }

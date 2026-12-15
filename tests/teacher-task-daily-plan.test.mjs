@@ -161,7 +161,10 @@ test("教师和自主学习使用独立目标及同一每日状态", async t => 
     const replay = await round(student, lastAnswer);
     assert.equal(replay.phase, "replayed-answer");
     assert.equal(replay.state.dailyPlan.autonomousPassed, 0);
-    assert.match(await home(student), /每日新词目标 <strong>0 \/ 5/);
+    const html = await home(student);
+    assert.match(html, /今日已学 <strong>5<\/strong> 个词/);
+    assert.match(html, /每日新词目标 <strong>0 \/ 5<\/strong> 个词/);
+    assert.doesNotMatch(html, /今日新词目标已完成/);
     assert.equal((await round(student)).dailyPlan.status, "insufficient");
   });
 

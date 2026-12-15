@@ -21,19 +21,30 @@ export default async function HomePage() {
   const { autonomousGoal: dailyGoal, autonomousPassed } = plan;
   return (
     <section className="intro" aria-labelledby="page-title">
-      <h1 id="page-title">备考词书</h1>
+      <div className="home-heading">
+        <h1 id="page-title">备考词书</h1>
+        <p>连续学习 <strong>{streak}</strong> 天</p>
+      </div>
       <p>从 SAT、雅思或托福词书开始，学习英语词汇和中文释义。</p>
-      <p>今日已学 <strong>{todayLearned}</strong> 个词</p>
-      <p>今日已复习 <strong>{todayReviewed}</strong> 个词</p>
-      <p>待复习 <strong>{pending}</strong> 个词</p>
-      <p>连续学习 <strong>{streak}</strong> 天</p>
-      {dailyGoal === null ? (
-        <p><Link href={routes.settings}>设置每日新词目标</Link></p>
-      ) : (
-        <p>每日新词目标 <strong>{autonomousPassed} / {dailyGoal}</strong> 个词
-          {autonomousPassed >= dailyGoal && " · 今日新词目标已完成"}
-        </p>
-      )}
+      <p className="home-stat-line">
+        <span>今日已学 <strong>{todayLearned}</strong> 个词</span>{" "}
+        <span><span aria-hidden="true">·</span>{" "}
+          {dailyGoal === null ? (
+            <Link href={routes.settings}>设置每日新词目标</Link>
+          ) : (
+            <>每日新词目标 <strong>{autonomousPassed} / {dailyGoal}</strong> 个词</>
+          )}
+        </span>
+        {dailyGoal !== null && autonomousPassed >= dailyGoal && (
+          <>{" "}<span><span aria-hidden="true">·</span> 今日新词目标已完成</span></>
+        )}
+      </p>
+      <p className="home-stat-line">
+        <span data-home-stat="reviewed">今日已复习 <strong>{todayReviewed}</strong> 个词</span>{" "}
+        <span><span aria-hidden="true">·</span>{" "}
+          <span data-home-stat="pending">待复习 <strong>{pending}</strong> 个词</span>
+        </span>
+      </p>
       {pending === 0 && <p>{reviewEmptyMessage(todayReviewed > 0)}</p>}
       <div className="study-actions home-actions">
         <Link className="button" href={routes.learn}>学新词</Link>
