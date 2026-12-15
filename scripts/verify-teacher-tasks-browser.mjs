@@ -44,10 +44,11 @@ async function prepare({ workspace, database }) {
     + JSON.stringify(clockFile) + ', "utf8"));\n');
   await replaceInStage(join(workspace, "lib", "student-identity.ts"), [
     ['import { notFound } from "next/navigation";', 'import { notFound } from "next/navigation";\nimport { cookies } from "next/headers";'],
-    ["  if (!identity?.userId.trim())", "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
+    ["  const identity = await hostStudentResolvers.getStore()?.(request);",
+      "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
       + "  const fixtureId = token === " + JSON.stringify(tokens.alice) + " ? " + JSON.stringify(ids.alice)
       + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob) + " : undefined;\n"
-      + "  if (fixtureId) return resolveOrCreateStudent(db, fixtureId);\n  if (!identity?.userId.trim())"],
+      + "  const identity = fixtureId ? { hostStudentId: fixtureId } : await hostStudentResolvers.getStore()?.(request);"],
   ]);
   await replaceInStage(join(workspace, "lib", "host-teacher-tasks.ts"), [
     ["  return (await hostAuthorizers.getStore()?.(request)) === true;",

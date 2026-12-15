@@ -37,7 +37,7 @@ test("宿主学生分别管理自己的词书并可共享系统词书", async t 
   const { default: BooksPage } = await import("../app/books/page.tsx");
   const { default: BookPage } = await import("../app/books/[id]/page.tsx");
 
-  const as = (student, work) => withHostStudentResolver(async () => ({ userId: student }), work);
+  const as = (hostStudentId, work) => withHostStudentResolver(async () => ({ hostStudentId }), work);
   function request(path, method = "GET", body) {
     return new Request("http://localhost" + path, {
       method, ...(body && { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),

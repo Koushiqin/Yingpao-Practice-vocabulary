@@ -6,7 +6,7 @@ import { db } from "./db";
 import { demoUserId } from "./demo-account";
 
 // The resolver returns the ID from a verified host session, before local mapping.
-type HostStudentResolver = (request?: Request) => Promise<{ userId: string } | null>;
+type HostStudentResolver = (request?: Request) => Promise<{ hostStudentId: string } | null>;
 const hostStudentResolvers = new AsyncLocalStorage<HostStudentResolver>();
 
 export function withHostStudentResolver<T>(resolver: HostStudentResolver, work: () => T): T {
@@ -32,8 +32,9 @@ export async function resolveOrCreateStudent(tx: Prisma.TransactionClient, hostS
 export async function requireStudent(request?: Request): Promise<{ userId: string }> {
   if (process.env.VOCAB_IDENTITY_MODE === "demo") return { userId: demoUserId };
   const identity = await hostStudentResolvers.getStore()?.(request);
-  if (!identity?.userId.trim()) throw new StudentIdentityError();
-  return resolveOrCreateStudent(db, identity.userId);
+  const hostStudentId = identity?.hostStudentId;
+  if (typeof hostStudentId !== "string" || !hostStudentId.trim()) throw new StudentIdentityError();
+  return resolveOrCreateStudent(db, hostStudentId);
 }
 
 export async function withStudent(request: Request | undefined, work: (userId: string) => Promise<Response>) {

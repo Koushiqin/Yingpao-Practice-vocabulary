@@ -75,7 +75,7 @@ test("宿主授权发布和学生首次接收", async t => {
     const { listStudentTeacherTasks } = await import("../lib/teacher-tasks.ts");
     const { default: HomePage } = await import("../app/page.tsx");
     const { default: TeacherTasksPage } = await import("../app/teacher-tasks/page.tsx");
-    const asStudent = (userId, work) => withHostStudentResolver(async () => ({ userId }), work);
+    const asStudent = (hostStudentId, work) => withHostStudentResolver(async () => ({ hostStudentId }), work);
     const [first, repeat, initialLogin] = await Promise.all([
       publish(),
       publish({ ...input, studentIds: ["classmate", "first-login", "classmate"],
@@ -86,6 +86,8 @@ test("宿主授权发布和学生首次接收", async t => {
     assert.equal(repeat.status, 200);
     assert.deepEqual(await first.json(), { taskId: input.taskId });
     assert.deepEqual(await repeat.json(), { taskId: input.taskId });
+    assert.deepEqual(await asStudent("first-login", () => requireStudent()), initialLogin);
+    assert.notEqual(initialLogin.userId, "first-login");
 
     const classmate = await asStudent("classmate", () => requireStudent());
     assert.notEqual(initialLogin.userId, classmate.userId);

@@ -44,7 +44,7 @@ test("教师任务按上海学习日独立生成和结算批次", async t => {
     assert.equal(response.status, 200, JSON.stringify(result));
     return result;
   }
-  const as = (userId, run) => withHostStudentResolver(async () => ({ userId }), run);
+  const as = (hostStudentId, run) => withHostStudentResolver(async () => ({ hostStudentId }), run);
   const publish = (student, taskId, fields = {}) => withHostTeacherTaskAuthorizer(async () => true, () => post(sync, {
     taskId, studentIds: [student], bookId: "ordered", version: "v1", startPosition: 1, wordCount: 10, plannedDays: 1,
     startDay: "2026-12-11", publishedAt: "2026-12-01T00:00:00Z", ...fields,

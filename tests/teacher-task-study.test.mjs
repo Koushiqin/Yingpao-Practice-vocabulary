@@ -58,7 +58,7 @@ test("学生按老师发布的词书快照学习", async t => {
     } },
   } });
 
-  const as = (userId, work) => withHostStudentResolver(async () => ({ userId }), work);
+  const as = (hostStudentId, work) => withHostStudentResolver(async () => ({ hostStudentId }), work);
   const owner = id => as(id, requireStudent);
   const publish = (studentId, edits = {}) => withHostTeacherTaskAuthorizer(async () => true, () =>
     post(publishRoute, { taskId: studentId + "-task", bookId, version, startPosition: 1, wordCount: 3,

@@ -27,7 +27,7 @@ test("教师任务接入使用的学生身份隔离", async t => {
 
   const { POST: rounds } = await import("../app/api/learn/rounds/route.ts");
   const { requireStudent, withHostStudentResolver } = await import("../lib/student-identity.ts");
-  const asStudent = (hostId, work) => withHostStudentResolver(async () => ({ userId: hostId }), work);
+  const asStudent = (hostStudentId, work) => withHostStudentResolver(async () => ({ hostStudentId }), work);
   const resume = { action: "resume" };
 
   await t.test("无可信宿主会话及伪造学生 ID 均被拒绝", async () => {
@@ -35,6 +35,9 @@ test("教师任务接入使用的学生身份隔离", async t => {
     assert.equal(anonymous.status, 401);
     const forged = await post(rounds, { ...resume, userId: "demo" }, { "x-student-id": "demo" });
     assert.equal(forged.status, 401);
+    const oldResolver = await withHostStudentResolver(async () => ({ userId: "local-id" }), () => post(rounds, resume));
+    assert.equal(oldResolver.status, 401);
+    assert.equal((await asStudent(" ", () => post(rounds, resume))).status, 401);
   });
 
   await t.test("不同宿主学生续做各自的组，无法提交对方的题", async () => {
