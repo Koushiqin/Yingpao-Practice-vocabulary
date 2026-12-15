@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 type Blocker = "draft" | "pending";
 const DetailContext = createContext<((id: string, blocker?: Blocker) => void) | null>(null);
+const ReturnContext = createContext<{ leave: () => void; feedback: string } | null>(null);
 const MembershipContext = createContext<{
   revision: number;
   invalidate: () => void;
@@ -42,6 +43,18 @@ export function useDetailWrite(draft = false, { waitForTransition = true } = {})
   return [saving || (waitForTransition && pending), write] as const;
 }
 
+export function BookDetailReturnButton() {
+  const controls = useContext(ReturnContext);
+  if (!controls) throw new Error("Book detail return requires BookDetailControls.");
+  return <button type="button" className="button" onClick={controls.leave}>保存并返回</button>;
+}
+
+export function BookDetailReturnFeedback() {
+  const controls = useContext(ReturnContext);
+  if (!controls) throw new Error("Book detail return feedback requires BookDetailControls.");
+  return controls.feedback ? <p role="status">{controls.feedback}</p> : null;
+}
+
 export function BookDetailControls({ children }: { children: ReactNode }) {
   const router = useRouter();
   const blockers = useRef(new Map<string, Blocker>());
@@ -68,10 +81,10 @@ export function BookDetailControls({ children }: { children: ReactNode }) {
     }
   }
   return <DetailContext.Provider value={register}>
-    <button type="button" className="button" onClick={leave}>保存并返回</button>
-    {feedback && <p role="status">{feedback}</p>}
-    <MembershipContext.Provider value={{ revision, invalidate, currentRevision }}>
-      {children}
-    </MembershipContext.Provider>
+    <ReturnContext.Provider value={{ leave, feedback }}>
+      <MembershipContext.Provider value={{ revision, invalidate, currentRevision }}>
+        {children}
+      </MembershipContext.Provider>
+    </ReturnContext.Provider>
   </DetailContext.Provider>;
 }

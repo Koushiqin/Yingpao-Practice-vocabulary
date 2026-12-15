@@ -24,7 +24,7 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
   ({ db } = await import("../lib/db.ts"));
   const { default: HomePage } = await import("../app/page.tsx");
   const { POST: learn } = await import("../app/api/learn/route.ts");
-  const { POST: review } = await import("../app/api/review/route.ts");
+  const { POST: review, GET: reviewPending } = await import("../app/api/review/route.ts");
   const start = { action: "start" };
   const answer = (card, value = card.meaning) => ({
     action: "answer", questionId: card.questionId, submissionId: card.submissionId, answer: value,
@@ -39,6 +39,14 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     const result = await response.json();
     assert.equal(response.status, expectedStatus, JSON.stringify(result));
     return result;
+  }
+
+  async function pendingReview() {
+    assert.equal(typeof reviewPending, "function", "GET /api/review 提供只读统计");
+    const response = await reviewPending(new Request("http://localhost/api/review"));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return response.json();
   }
 
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T03:00:00Z") });
@@ -92,6 +100,9 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     assert.notEqual(retry.submissionId, card.submissionId);
     const missedAgain = await request(review, answer(retry, retry.options.find((option) => option !== retry.meaning)));
     assert.equal(missedAgain.dueOn, "2026-12-31");
+    // Even with a future due date, a word awaiting a retest is still pending.
+    await db.wordProgress.updateMany({ where: { wordId: card.wordId }, data: { dueOn: "2099-01-01" } });
+    assert.deepEqual(await pendingReview(), { pending: 1 });
     const { card: lastTry } = await request(review, start);
     const passed = await request(review, answer(lastTry));
     assert.equal(passed.correct, true);
@@ -107,6 +118,9 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     assert.match(renderToStaticMarkup(await HomePage()), /今日复习计划已完成/);
     clock("2027-01-03T03:00:00Z");
     const home = renderToStaticMarkup(await HomePage());
+    assert.match(home.replace(/<(?!\/?p\b)[^>]+>/g, ""),
+      /<p[^>]*>今日已学 [^<]+<\/p><p[^>]*>今日已复习 0 个词 · 待复习 1 个词<\/p>/);
+    assert.doesNotMatch(home, /今日复习计划已完成|暂无待复习词/);
     assert.match(home, /href="\/review"[^>]*>[^<]*到期复习/);
     assert.match(home, /href="\/learn"[^>]*>[^<]*学新词/);
     assert.ok(home.indexOf('href="/learn"') < home.indexOf('href="/review"'));
@@ -120,13 +134,15 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
     const completedHome = renderToStaticMarkup(await HomePage());
     assert.match(completedHome, /今日已复习 <strong>1<\/strong>/);
     assert.match(completedHome, /今日复习计划已完成/);
+    assert.doesNotMatch(completedHome, /暂无待复习词/);
     clock("2027-01-03T16:01:00Z");
     assert.equal((await request(review, start)).reviewComplete, false);
     const emptyHome = renderToStaticMarkup(await HomePage());
     assert.match(emptyHome, /暂无待复习词/);
+    assert.doesNotMatch(emptyHome, /今日复习计划已完成/);
     assert.match(emptyHome, /href="\/learn"/);
-    clock("2027-01-02T03:00:00Z");
   });
+  clock("2027-01-02T03:00:00Z");
 
   await t.test("逾期词优先，同日超额词随机抽取，共享词只出现一次", async (t) => {
     const { demoUserId } = await import("../lib/demo-account.ts");
@@ -145,6 +161,8 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
       data: { dueOn: "2026-12-30" },
     });
     assert.match(renderToStaticMarkup(await HomePage()), /待复习 <strong>32<\/strong>/);
+    assert.deepEqual(await pendingReview(), { pending: 32 });
+    assert.deepEqual(await pendingReview(), { pending: 32 });
     const random = t.mock.method(crypto, "randomInt", () => 0);
     syncBuiltinESMExports();
     t.after(() => {
@@ -169,6 +187,7 @@ test("到期复习沿用新词进度，并按实际通过日期推进五档", as
       if (index < 29) group = await request(review, start);
     }
     assert.deepEqual(selected.slice(1).sort(), ids.slice(1, 30));
+    assert.deepEqual(await pendingReview(), { pending: 2 });
     assert.equal((await request(review, start)).total, 2);
   });
 });

@@ -36,22 +36,53 @@ try {
     const add = (bookId, spelling, meaningZh) => bookAction({ action: "add-word", bookId, spelling, meaningZh });
     const makeBook = async title => (await bookAction({ action: "create", title })).id;
 
-    async function answerReview(card) {
+    async function answerReview(card, correct = true) {
       await until(card.spelling, () => evaluate(spelling =>
         document.querySelector(".study-spelling")?.textContent === spelling, card.spelling));
       if (card.mode === "self-assessment") {
         await click("揭晓释义");
-        await click("想起来了");
-        await visible("自评通过");
+        await click(correct ? "想起来了" : "没想起来");
+        await visible(correct ? "自评通过" : "自评未通过");
       } else {
-        await click(card.meaning);
-        await visible("回答正确");
+        await click(correct ? card.meaning : card.options.find(option => option !== card.meaning));
+        await visible(correct ? "回答正确" : "回答错误");
       }
     }
 
     async function capture(name) {
       const { data } = await command("Page.captureScreenshot", { format: "png" });
       await writeFile(join(screenshots, name + ".png"), Buffer.from(data, "base64"));
+    }
+
+    async function assertHomeStatistics() {
+      for (const [width, wraps] of [[1440, false], [240, true]]) {
+        await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await navigate(home);
+        const layout = await evaluate(wraps => {
+          const title = document.querySelector("#page-title").getBoundingClientRect();
+          const streak = [...document.querySelectorAll("main p")].find(p =>
+            p.textContent.startsWith("连续学习")).getBoundingClientRect();
+          const goal = document.querySelector(".home-stat-line a");
+          const pending = document.querySelector('[data-home-stat="pending"]');
+          return {
+            heading: wraps ? streak.top >= title.bottom : streak.left >= title.right && streak.top < title.bottom,
+            rows: [goal, pending].map(second => {
+              const dot = second.previousElementSibling.getBoundingClientRect();
+              const value = second.getBoundingClientRect();
+              const first = second.closest("p").firstElementChild.getBoundingClientRect();
+              return {
+                wraps: value.top >= first.bottom,
+                dotOnSameLine: dot.top === value.top && dot.left < value.left,
+                contained: value.right <= second.closest("p").getBoundingClientRect().right,
+              };
+            }),
+          };
+        }, wraps);
+        assert.equal(layout.heading, true, `连续学习标题布局 ${width}px`);
+        assert.deepEqual(layout.rows, Array(2).fill({ wraps, dotOnSameLine: true, contained: true }),
+          `学习与复习统计布局 ${width}px`);
+      }
+      console.log(`Task 03 ${home} 首页统计桌面同行、窄屏换行及间隔点通过`);
     }
 
     async function assertHomeActions({ hasDue, mobile }) {
@@ -73,7 +104,8 @@ try {
           heights: links.map(link => link.getBoundingClientRect().height),
           rows: new Set(links.map(link => link.getBoundingClientRect().top)).size,
           overflow: document.documentElement.scrollWidth > innerWidth,
-          pending: Number([...intro.querySelectorAll("p")].find(p => p.textContent.startsWith("待复习")).querySelector("strong").textContent),
+          pending: Number(intro.querySelector('[data-home-stat="pending"] strong').textContent),
+          reviewed: Number(intro.querySelector('[data-home-stat="reviewed"] strong').textContent),
           notice: [...intro.querySelectorAll("p")].map(p => p.textContent.trim())
             .find(text => text === "今日复习计划已完成" || text === "暂无待复习词") ?? null,
         };
@@ -86,6 +118,7 @@ try {
       assert.equal(homeState.overflow, false);
       assert.equal(homeState.rows > 1, mobile);
       assert.equal(homeState.pending > 0, hasDue);
+      assert.equal(homeState.reviewed, hasDue ? 0 : 2);
       assert.equal(homeState.notice, hasDue ? null : "今日复习计划已完成");
       if (!mobile) return;
 
@@ -108,6 +141,8 @@ try {
       assert.deepEqual(focusedLinks, expectedLinks.map(([name]) => ({ name, visible: true })));
     }
 
+    setScenario("Task 03 首页统计布局");
+    await assertHomeStatistics();
     setScenario("浅蓝主题、移动和桌面布局");
     for (const width of [360, 1440]) {
       await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -277,6 +312,7 @@ try {
     assert.equal(db.prepare('SELECT count(*) AS count FROM "WordProgress" WHERE userId = ? AND wordId = ?')
       .get("demo", "system-predict").count, 1);
 
+    setScenario("复习提交挂起与保存续做");
     await navigate(home);
     const reviewLink = await evaluate(() => Array.from(document.links).find(link => link.textContent.trim() === "到期复习")?.getAttribute("href"));
     assert.equal(reviewLink, basePath + "/review");
@@ -284,7 +320,31 @@ try {
     const review = await state("review");
     assert.deepEqual(members(review.sessionId), ["system-contrast", "system-evidence"]);
     assert.equal(review.card.wordId, "system-contrast");
-    await answerReview(review.card);
+    assert.equal(review.card.mode, "choice");
+    await visible(review.card.spelling);
+    const saveReview = "保存进度并返回";
+    assert.ok(await evaluate(label => [...document.querySelectorAll("button")]
+      .some(button => button.textContent.trim() === label), saveReview), "复习题面提供保存进度并返回");
+    await evaluate(endpoint => {
+      const original = window.fetch;
+      window.fetch = async (url, init) => {
+        if (url === endpoint && init?.method === "POST" && JSON.parse(init.body).action === "answer") {
+          await new Promise(resolve => { window.releaseReviewAnswer = resolve; });
+          window.fetch = original;
+        }
+        return original(url, init);
+      };
+    }, basePath + "/api/review");
+    await click(review.card.meaning);
+    await until("复习提交已挂起", () => evaluate(() => Boolean(window.releaseReviewAnswer)));
+    assert.equal(await evaluate(label => {
+      const button = [...document.querySelectorAll("button")].find(button => button.textContent.trim() === label);
+      button.click();
+      return button.disabled;
+    }, saveReview), true);
+    assert.equal(await evaluate(() => location.pathname), reviewLink);
+    await evaluate(() => window.releaseReviewAnswer());
+    await visible("回答正确");
     const feedback = await evaluate(() => {
       const style = getComputedStyle(document.querySelector(".study-step .notice[role=status]"));
       return [style.backgroundColor, style.color, style.borderRadius, style.borderTopColor];
@@ -292,12 +352,67 @@ try {
     assert.deepEqual(feedback, ["rgb(247, 249, 255)", "rgb(11, 19, 48)", "16px",
       "color(srgb 0.128677 0.270029 0.725914 / 0.385098)"]);
     await capture("review-feedback");
-    await click("继续本组");
-    const due = await state("review");
-    assert.equal(due.card.wordId, "system-evidence");
-    await answerReview(due.card);
+
+    async function saveAndReenterReview(completed) {
+      assert.equal(await evaluate(() => [...document.querySelectorAll(".study-sheet a, .study-sheet button")]
+        .some(action => ["返回首页", "结束本组"].includes(action.textContent.trim()))), false);
+      await click(saveReview, ".study-sheet");
+      await waitForHome();
+      await evaluate((endpoint, path) => {
+        const original = window.fetch;
+        window.resumedReview = null;
+        window.fetch = async (url, init) => {
+          const response = await original(url, init);
+          if (url === endpoint && init?.method === "POST" && JSON.parse(init.body).action === "start") {
+            window.fetch = original;
+            window.resumedReview = await response.clone().json();
+          }
+          return response;
+        };
+        document.querySelector(`main a[href="${path}"]`).click();
+      }, basePath + "/api/review", reviewLink);
+      const resumed = await until("从首页进入后恢复原复习组", () => evaluate(() => window.resumedReview));
+      assert.equal(resumed.sessionId, review.sessionId);
+      assert.equal(resumed.completed, completed);
+      return resumed.card;
+    }
+
+    let due = await saveAndReenterReview(1);
+    assert.equal(due.wordId, "system-evidence");
+    await visible(due.spelling);
+    due = await saveAndReenterReview(1);
+    assert.equal(due.wordId, "system-evidence");
+
+    setScenario("复习答错后保存退出并重测");
+    await answerReview(due, false);
+    await visible("本组稍后会再次测试这个词。");
+    assert.deepEqual(await evaluate(() => [...document.querySelectorAll(".study-sheet button")]
+      .map(button => button.textContent.trim())), ["继续本组", "保存进度并返回"]);
+    const retry = await saveAndReenterReview(1);
+    assert.equal(retry.wordId, due.wordId);
+    assert.notEqual(retry.submissionId, due.submissionId);
+    await answerReview(retry);
+    console.log(`Task 04 ${home} · 提交期间阻止退出、原组续做、答错后重测通过`);
+
+    async function assertReviewResult(title, links) {
+      await until("焦点位于复习结果标题", () => evaluate(title =>
+        document.activeElement?.matches(".study-sheet h2") && document.activeElement.textContent === title, title));
+      assert.deepEqual(await evaluate(() => [...document.querySelectorAll(".study-sheet a")]
+        .map(link => [link.textContent.trim(), link.getAttribute("href").replace(/\/$/, "") || "/"])), links);
+    }
+
+    setScenario("完成最后一题且没有剩余待复习");
+    assert.deepEqual(await evaluate(() => [...document.querySelectorAll(".study-sheet button")]
+      .map(button => button.textContent.trim())), ["完成"], "完成反馈只提供「完成」操作");
+    await click("完成", ".study-sheet");
+    const homeDestination = ["返回首页", home];
+    await assertReviewResult("今日复习计划已完成", [["学习新词", basePath + "/learn"], homeDestination]);
+    await evaluate(() => [...document.querySelectorAll(".study-sheet a")]
+      .find(link => link.textContent.trim() === "学习新词").click());
+    await until("从复习结果进入学习新词", () => evaluate(path => location.pathname === path, basePath + "/learn"));
     await navigate(home);
     await assertHomeActions({ hasDue: false, mobile: false });
+    console.log(`Task 05 ${home} · 末题答错可续做，队列清零时显示结果并进入学新词`);
 
     setScenario("停用词书后续做同一道题，下一组只从启用书抽取");
     await toggle("sat", false);
@@ -367,12 +482,97 @@ try {
     await row(".learned-sheet", "removebrowser", "移除后仍可查看");
     await row(".learned-sheet", "deletebrowser", "删书测试释义");
     assert.deepEqual([removed, deleted].map(({ id }) => readProgress(id)), before);
+    const reviewCapacity = capacity => api(basePath + "/api/sessions", { action: "capacity", kind: "REVIEW", capacity });
+    await reviewCapacity(1);
     await go("/review");
     const remaining = await state("review");
-    assert.deepEqual(members(remaining.sessionId), [removed.id, deleted.id].sort());
+    assert.equal(remaining.total, 1);
+    assert.ok([removed.id, deleted.id].includes(remaining.card.wordId));
     await answerReview(remaining.card);
-    await click("继续本组");
-    await answerReview((await state("review")).card);
+
+    setScenario("仍有待复习，完成统计及下一组分别重试");
+    await evaluate(endpoint => {
+      const original = window.fetch;
+      const calls = window.reviewCompletionCalls = [];
+      window.fetch = async (url, init) => {
+        if (url === endpoint) {
+          const method = init?.method ?? "GET";
+          if (method === "GET") {
+            calls.push("GET");
+            if (calls.length === 1) {
+              await new Promise(resolve => { window.releaseReviewSummary = resolve; });
+              return Response.json({}, { status: 503 });
+            }
+          } else if (JSON.parse(init.body).action === "start") {
+            calls.push("start");
+            if (calls.filter(call => call === "start").length === 1) {
+              return Response.json({ message: "暂时无法启动下一组" }, { status: 503 });
+            }
+          }
+        }
+        return original(url, init);
+      };
+    }, basePath + "/api/review");
+    const completionCalls = () => evaluate(() => window.reviewCompletionCalls);
+    const reviewButtons = () => evaluate(() => [...document.querySelectorAll(".study-sheet button")]
+      .map(button => button.textContent.trim()));
+    await click("完成", ".study-sheet");
+    await until("完成统计请求挂起", () => evaluate(() => Boolean(window.releaseReviewSummary)));
+    assert.equal(await evaluate(() => {
+      const button = [...document.querySelectorAll(".study-sheet button")].find(button => button.textContent.trim() === "完成");
+      button.click();
+      return button.disabled;
+    }), true);
+    assert.deepEqual(await completionCalls(), ["GET"]);
+    await evaluate(() => window.releaseReviewSummary());
+    await until("统计错误可见", () => evaluate(() => document.querySelector(".study-sheet [role=alert]")?.innerText));
+    assert.ok(await evaluate(() => /回答正确|自评通过/.test(document.querySelector(".study-sheet .notice[role=status]")?.innerText)));
+    assert.deepEqual(await reviewButtons(), ["完成"]);
+    await click("完成", ".study-sheet");
+    await assertReviewResult("本组已结束", [homeDestination]);
+    assert.deepEqual(await reviewButtons(), ["下一组复习"]);
+    assert.deepEqual(await completionCalls(), ["GET", "GET"]);
+    await click("下一组复习", ".study-sheet");
+    await visible("暂时无法启动下一组");
+    assert.ok(await evaluate(() => [...document.querySelectorAll(".study-sheet h2")].some(heading => heading.textContent === "本组已结束")));
+    assert.deepEqual(await reviewButtons(), ["重试下一组"]);
+    assert.deepEqual(await completionCalls(), ["GET", "GET", "start"]);
+
+    await click("重试下一组", ".study-sheet");
+    const nextGroup = await state("review");
+    assert.equal(nextGroup.total, 1);
+    assert.notEqual(nextGroup.sessionId, remaining.sessionId);
+    assert.deepEqual([remaining.card.wordId, nextGroup.card.wordId].sort(), [removed.id, deleted.id].sort());
+    await answerReview(nextGroup.card);
+    assert.deepEqual(await completionCalls(), ["GET", "GET", "start", "start"]);
+
+    setScenario("结果显示待复习但另一窗口抢先清空队列");
+    const makeDue = db.prepare('UPDATE "WordProgress" SET dueOn = ? WHERE userId = ? AND wordId = ?');
+    for (const { id } of [removed, deleted]) makeDue.run(today, "demo", id);
+    await go("/review");
+    const raceGroup = await state("review");
+    await answerReview(raceGroup.card);
+    await click("完成", ".study-sheet");
+    await assertReviewResult("本组已结束", [homeDestination]);
+
+    // Simulate a second window finishing the last queued word while the result remains open.
+    const otherGroup = await state("review");
+    assert.equal(otherGroup.total, 1);
+    assert.notEqual(otherGroup.sessionId, raceGroup.sessionId);
+    const { card: otherCard } = otherGroup;
+    const identity = { questionId: otherCard.questionId, submissionId: otherCard.submissionId };
+    if (otherCard.mode === "self-assessment") {
+      await api(basePath + "/api/review", { action: "reveal", ...identity });
+      await api(basePath + "/api/review", { action: "self-assess", ...identity, passed: true });
+    } else {
+      await api(basePath + "/api/review", { action: "answer", ...identity, answer: otherCard.meaning });
+    }
+    await click("下一组复习", ".study-sheet");
+    await until("回到现有的复习空队列状态", () => evaluate(() =>
+      document.querySelector(".study-sheet h2")?.textContent === "今日复习计划已完成" &&
+      [...document.querySelectorAll(".study-sheet a")].some(link => link.textContent.trim() === "学新词")));
+    await reviewCapacity(30);
+    console.log(`Task 05 ${home} · 尚有待复习，统计与启动独立重试，队列并发清空后显示空状态`);
     setScenario("详情写入、并行编辑及分页回退");
     await verifyDetailWrites({
       api: (path, body) => api(basePath + path, body), navigate: go,
@@ -533,6 +733,52 @@ try {
     };
     const closedRename = () => until("弹窗关闭且焦点回到改名入口", () => evaluate(selector =>
       !document.querySelector(selector) && document.activeElement?.textContent.trim() === "修改名称", dialog));
+
+    setScenario("390px 改名弹窗布局及无障碍名称");
+    await command("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+    try {
+      await go("/books/" + manualBookId);
+      await openRename(manualTitle);
+      const { root } = await command("DOM.getDocument");
+      const { nodeId } = await command("DOM.querySelector", { nodeId: root.nodeId, selector: input });
+      const { nodes } = await command("Accessibility.getPartialAXTree", { nodeId });
+      assert.equal(nodes[0].name?.value, "词书名称");
+
+      await fill("title", "", input);
+      const layout = await evaluate((inputSelector, dialogSelector) => {
+        const field = document.querySelector(inputSelector);
+        const buttons = [...document.querySelectorAll(dialogSelector + " form button")];
+        const rect = field.getBoundingClientRect();
+        return {
+          width: innerWidth,
+          visibleLabel: [...field.labels].map(label => label.innerText.trim()).join(""),
+          placeholder: field.matches(":placeholder-shown") ? field.placeholder : null,
+          fontSize: parseFloat(getComputedStyle(field).fontSize),
+          height: rect.height,
+          gap: Math.min(...buttons.map(button => button.getBoundingClientRect().top)) - rect.bottom,
+          buttons: buttons.map(button => {
+            const style = getComputedStyle(button);
+            return [button.textContent.trim(), style.backgroundColor, style.color,
+              style.borderTopColor, style.borderTopStyle, style.borderTopWidth];
+          }),
+        };
+      }, input, dialog);
+      assert.equal(layout.width, 390);
+      assert.equal(layout.visibleLabel, "", "输入框旁不显示标签文字");
+      assert.equal(layout.placeholder, "请输入词书名称");
+      assert.ok(layout.fontSize >= 16, "输入文字至少 16px");
+      assert.ok(layout.height >= 44, "输入框高度至少 44px");
+      assert.ok(layout.gap >= 12, "输入框与操作行至少间隔 12px");
+      assert.deepEqual(layout.buttons, ["确认", "取消"].map(name =>
+        [name, "rgb(255, 255, 255)", "rgb(39, 83, 224)", "rgb(39, 83, 224)", "solid", "1px"]));
+      await click("取消", dialog);
+      await closedRename();
+      console.log(`Task 01 ${home} · 390px 改名弹窗布局及无障碍名称通过`);
+    } finally {
+      await command("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+
+    setScenario("手动和 Excel 词书改名");
     for (const [bookId, oldTitle, newTitle] of [
       [manualBookId, manualTitle, "验收改名后甲"],
       [importedBookId, draft.title, "验收改名后乙"],
@@ -649,8 +895,7 @@ try {
         const firstRename = await bookDetails(slowRenameBookId);
         assert.equal(firstRename.id, slowRenameBookId);
         assert.equal(firstRename.title, "After");
-        await click("修改名称", manage);
-        assert.equal(await evaluate(selector => document.querySelector(selector).value, input), "After");
+        await openRename("After");
 
         if (renameAgain) {
           await fill("title", "Latest", input);
@@ -674,6 +919,7 @@ try {
         await evaluate(() => window.restoreRenameRefreshes());
       }
     }
+    console.log(`Task 01 ${home} · 改名焦点、取消、错误重试、快速重开及延迟刷新通过`);
     console.log("Demo browser acceptance passed.");
   });
 } finally {
