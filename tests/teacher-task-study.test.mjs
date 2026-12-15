@@ -258,6 +258,7 @@ test("学生按老师发布的词书快照学习", async t => {
       members: { create: { wordId: words.at(-1).id } },
       enabled: { create: { userId } },
     } });
+    await as(id, () => post(settings, { action: "daily-goal", goal: 1 }));
     const original = await learn(id);
     assert.equal(original.card.wordId, words.at(-1).id);
 

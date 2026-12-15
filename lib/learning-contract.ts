@@ -22,6 +22,7 @@ export type LearningState = {
   todayLearned: number;
   card: StudyCard | null;
   reviewComplete?: boolean;
+  dailyPlan?: DailyLearningPlan;
 };
 
 export function reviewEmptyMessage(complete: boolean) {

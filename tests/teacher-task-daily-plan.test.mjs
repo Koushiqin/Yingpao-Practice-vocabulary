@@ -110,6 +110,26 @@ test("教师和自主学习使用独立目标及同一每日状态", async t => 
     return { state, lastAnswer };
   }
 
+  await t.test("宿主没有学习计划时两条普通入口均不开组，主动继续才抽词", async () => {
+    const student = "no-plan";
+    await enable(student, 2);
+
+    const empty = await round(student);
+    assert.equal(empty.phase, "empty");
+    assert.equal(empty.dailyPlan.status, "no-plan");
+    assert.equal(empty.dailyPlan.canContinueAutonomous, true);
+
+    const legacy = await open(student);
+    assert.equal(legacy.sessionId, null);
+    assert.equal(legacy.card, null);
+    assert.deepEqual(legacy.dailyPlan, empty.dailyPlan);
+
+    const autonomous = await round(student, { action: "continue-autonomous" });
+    assert.equal(autonomous.phase, "study");
+    assert.equal(autonomous.total, 2);
+    assert.ok(autonomous.card);
+  });
+
   await t.test("两种入口都只按教师余量和自主余量补组，重叠词只计教师", async t => {
     t.mock.timers.enable({ apis: ["Date"], now: time("2026-12-11") });
     for (const [student, openGroup] of [["mixed-round", round], ["mixed-legacy", open]]) {

@@ -26,6 +26,7 @@ test("宿主学生分别管理自己的词书并可共享系统词书", async t 
   const confirm = await import("../app/api/import/xlsx/confirm/route.ts");
   const match = await import("../app/api/import/xlsx/match/route.ts");
   const learn = await import("../app/api/learn/route.ts");
+  const settings = await import("../app/api/sessions/route.ts");
   const styles = registerHooks({
     load(url, context, next) {
       if (url.endsWith(".module.css")) return { format: "commonjs", source: "module.exports = {}", shortCircuit: true };
@@ -113,6 +114,7 @@ test("宿主学生分别管理自己的词书并可共享系统词书", async t 
       const matched = await call(student, match.GET, request("/api/import/xlsx/match?spelling=hello"));
       assert.equal(matched.meaningZh, "");
       await setEnabled(student, imported.bookId, true);
+      await call(student, settings.POST, request("/api/sessions", "POST", { action: "daily-goal", goal: 1 }));
       const study = body => call(student, learn.POST, request("/api/learn", "POST", body));
       const { card } = await study({ action: "start" });
       assert.equal(card.wordId, members[0].word.id);

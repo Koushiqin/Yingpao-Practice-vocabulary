@@ -5,7 +5,7 @@ import { learningDay } from "./learning-day";
 import { primaryMeaning, questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { countReviewedToday, resetReviewAfterTeacherPass, reviewCandidates, reviewProgress } from "./review";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
-import { autonomousWordFilter, readAutonomousGoalProgress } from "./statistics";
+import { autonomousWordFilter, readAutonomousGoalProgress, readDailyLearningPlan } from "./statistics";
 import { isCorrectStudyAnswer, sampleNewWords } from "./study-rules";
 import { getTeacherCardsForNewGroup, recordTeacherPass } from "./teacher-task-batches";
 import { readTeacherDay } from "./teacher-tasks";
@@ -32,7 +32,7 @@ export async function newWordCandidates(
 
 export async function newLearnItems(
   tx: Prisma.TransactionClient, userId: string, now: Date, capacity: number,
-  mode: "planned" | "autonomous" | "unplanned" = "planned",
+  mode: "planned" | "autonomous" | "unplanned" = process.env.VOCAB_IDENTITY_MODE === "demo" ? "unplanned" : "planned",
 ): Promise<Prisma.StudyItemUncheckedCreateWithoutSessionInput[]> {
   const teacher = await getTeacherCardsForNewGroup(tx, userId, now);
   const items = teacher.slice(0, capacity).map(({ wordId, batchIds }, position) => ({
@@ -66,7 +66,7 @@ async function activeSession(tx: Prisma.TransactionClient, userId: string, kind:
   const { learnCapacity, reviewCapacity } = await readStudyCapacities(userId, tx);
   const items = kind === "REVIEW"
     ? (await reviewCandidates(tx, userId, now, reviewCapacity)).map(({ id: wordId }, position) => ({ wordId, position }))
-    : await newLearnItems(tx, userId, now, learnCapacity, "unplanned");
+    : await newLearnItems(tx, userId, now, learnCapacity);
   if (!items.length) return null;
   return tx.studySession.create({
     data: { userId, kind, items: { create: items } },
@@ -87,7 +87,10 @@ export function startLearning(userId: string, kind: StudyKind = "LEARN", expecte
     const todayLearned = await countLearnedToday(userId, tx, now);
     if (!session) {
       const empty = { sessionId: null, total: 0, completed: 0, todayLearned, card: null };
-      if (kind === "LEARN") return empty;
+      if (kind === "LEARN") {
+        if (process.env.VOCAB_IDENTITY_MODE === "demo") return empty;
+        return { ...empty, dailyPlan: await readDailyLearningPlan(tx, userId, now) };
+      }
       return { ...empty, reviewComplete: (await countReviewedToday(tx, userId, now)) > 0 };
     }
 

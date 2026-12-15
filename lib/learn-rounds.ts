@@ -100,8 +100,7 @@ async function addMembers(tx: Tx, sessionId: string, round: number, itemIds: str
 
 async function createRoundGroup(tx: Tx, userId: string, now: Date, autonomous = false) {
   const { learnCapacity } = await readStudyCapacities(userId, tx);
-  const mode = autonomous ? "autonomous" : process.env.VOCAB_IDENTITY_MODE === "demo" ? "unplanned" : "planned";
-  const items = await newLearnItems(tx, userId, now, learnCapacity, mode);
+  const items = await newLearnItems(tx, userId, now, learnCapacity, autonomous ? "autonomous" : undefined);
   if (!items.length) return null;
   const session = await tx.studySession.create({
     data: { userId, kind: "LEARN", items: { create: items } },
