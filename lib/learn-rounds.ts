@@ -244,7 +244,7 @@ function answerFeedback(
   if (!source || source.position === null) return;
   return {
     questionId: submission.questionId, submissionId: submission.id, correct: submission.correct,
-    sessionId: source.sessionId, round: source.round, position: source.position + 1,
+    sessionId: source.sessionId, round: source.round, position: submission.roundPosition ?? source.position + 1,
   };
 }
 
@@ -455,7 +455,8 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   }
   const members = await membersFor(tx, round);
   const order = testOrder(members);
-  const current = order.find(entry => !entry.question?.submission);
+  const currentIndex = order.findIndex(entry => !entry.question?.submission);
+  const current = order[currentIndex];
   if (current?.questionId !== question.id) return conflict();
 
   if (input.action === "reveal") {
@@ -493,6 +494,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
       userId, id: input.submissionId, questionId: question.id,
       answer: input.action === "answer" ? input.answer : String(input.passed),
       answeredAt: now, correct, firstLearnedAt: progress?.firstLearnedAt ?? null, dueOn: progress?.dueOn ?? null,
+      roundPosition: currentIndex + 1,
       todayLearned: await countLearnedToday(userId, tx, now), completed, finished: phase === "complete",
     },
   });

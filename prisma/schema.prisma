@@ -441,6 +441,7 @@ model StudySubmission {
   todayLearned   Int
   completed      Int
   finished       Boolean
+  roundPosition  Int?
   user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   question       StudyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
 

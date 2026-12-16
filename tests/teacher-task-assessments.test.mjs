@@ -565,6 +565,39 @@ test("configured teacher assessments through the study routes", async t => {
     assert.deepEqual(await progress(id), { "mixed-a": 1, "mixed-equal": 1, "mixed-other": 1, "mixed-old": 1 });
   });
 
+  await t.test("teacher answer feedback freezes the displayed position after an earlier word is removed", async () => {
+    const id = "feedback-after-removal";
+    const { id: bookId } = await as(id, () => post(books.POST, { action: "create", title: "Feedback positions" }, 201));
+    const custom = await as(id, () => post(books.POST, {
+      action: "add-word", bookId, spelling: "position-fixture", meaning: "position fixture",
+    }, 201));
+    await as(id, () => post(books.POST, { action: "set-enabled", bookId, enabled: true }));
+    await as(id, () => post(settings.POST, { action: "daily-goal", goal: 1 }));
+    await publish(id, "self-assessment");
+    const initial = await start(id);
+    // Fix the otherwise shuffled order so that the removable autonomous word comes first.
+    await db.learnRoundMember.updateMany({
+      where: { sessionId: initial.sessionId, item: { wordId: custom.id } }, data: { testPosition: 0 },
+    });
+    await db.learnRoundQuestion.updateMany({ where: { sessionId: initial.sessionId }, data: { position: 1 } });
+    const first = await round(id);
+    assert.equal(first.card.wordId, custom.id);
+    const miss = first.card.mode === "choice"
+      ? { action: "answer", ...ref(first.card), answer: first.card.options.find(option => option !== "position fixture") }
+      : await prepareAnswer(id, first.card, false);
+    const teacher = await round(id, miss);
+    assert.equal(teacher.position, 2);
+    await as(id, () => post(books.DELETE, undefined, 200, "DELETE", "/?id=" + bookId + "&wordId=" + custom.id));
+    const remaining = await round(id);
+    assert.equal(remaining.position, 1);
+    assert.equal(remaining.roundTotal, 1);
+    assert.deepEqual(ref(remaining.card), ref(teacher.card));
+    const answer = await prepareAnswer(id, remaining.card);
+    const submitted = await round(id, answer);
+    assert.equal(submitted.answerFeedback.position, 1);
+    assert.deepEqual((await round(id, answer)).answerFeedback, submitted.answerFeedback);
+  });
+
   await t.test("eight study words create nine questions and two misses share one review card", async () => {
     const id = "nine";
     await publish(id, "choice", "nine-a", { wordCount: 8 });
