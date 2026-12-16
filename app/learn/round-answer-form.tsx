@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { PendingGradingCard } from "../../lib/learn-rounds-contract";
+import type { FillSubmission, PendingGradingCard } from "../../lib/learn-rounds-contract";
 
 type Props = {
   pendingGrading?: PendingGradingCard;
   disabled: boolean;
-  submit: (answerZh: string) => void;
+  requireEnglish: boolean;
+  submit: (answers: Pick<FillSubmission, "answerZh" | "answerEn">) => void;
   retry: () => void;
   reread: () => void;
 };
@@ -58,13 +59,23 @@ export function RoundAudioControl({ audioUrl, disabled, onFailure }: {
   );
 }
 
-export function RoundAnswerForm({ pendingGrading, disabled, submit, retry, reread }: Props) {
+export function RoundAnswerForm({ pendingGrading, disabled, requireEnglish, submit, retry, reread }: Props) {
   const [answerZh, setAnswerZh] = useState("");
+  const [answerEn, setAnswerEn] = useState("");
+  const canSubmit = !disabled && !!answerZh.trim() && (!requireEnglish || !!answerEn.trim());
   return (
     <form onSubmit={event => {
       event.preventDefault();
-      if (!disabled && !pendingGrading && answerZh.trim()) submit(answerZh);
+      if (canSubmit && !pendingGrading) submit(requireEnglish ? { answerZh, answerEn } : { answerZh });
     }}>
+      {requireEnglish && (
+        <label>
+          英文拼写
+          <input name="answerEn" lang="en" autoComplete="off" spellCheck={false} required
+            value={pendingGrading?.answerEn ?? answerEn}
+            readOnly={!!pendingGrading} disabled={disabled} onChange={event => setAnswerEn(event.target.value)} />
+        </label>
+      )}
       <label>
         中文释义
         <input name="answerZh" lang="zh" autoComplete="off" required
@@ -82,7 +93,7 @@ export function RoundAnswerForm({ pendingGrading, disabled, submit, retry, rerea
             <p role="status">正在判分</p>
             <button type="button" disabled={disabled} onClick={reread}>重新读取进度</button>
           </>
-        ) : <button className="button" type="submit" disabled={disabled || !answerZh.trim()}>提交答案</button>}
+        ) : <button className="button" type="submit" disabled={!canSubmit}>提交答案</button>}
       </div>
     </form>
   );

@@ -62,8 +62,8 @@ async function buildFillQuestion(
   } };
 }
 
-const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
-  "audio-to-chinese-fill": {
+function audioFillHandler(mode: "audio-to-chinese-fill" | "audio-to-english-chinese-fill"): AssessmentQuestionHandler {
+  return {
     async build(tx, _userId, word, context) {
       const asset = await tx.assessmentAudioAsset.findUnique({ where: { wordId: word.id }, select: { id: true } });
       if (!asset) return { kind: "unavailable" };
@@ -73,12 +73,17 @@ const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
       return buildFillQuestion(tx, word, context, asset.id);
     },
     card: ({ questionId, submissionId }) => ({
-      questionId, submissionId, mode: "audio-to-chinese-fill", audioUrl: assessmentAudioUrl("question", questionId),
+      questionId, submissionId, mode, audioUrl: assessmentAudioUrl("question", questionId),
     }),
     validateReveal: requireFillAnswer,
     judge: requireFillAnswer,
     matchesSubmission: () => false,
-  },
+  };
+}
+
+const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
+  "audio-to-chinese-fill": audioFillHandler("audio-to-chinese-fill"),
+  "audio-to-english-chinese-fill": audioFillHandler("audio-to-english-chinese-fill"),
   choice: {
     async build(tx, userId, word, context) {
       if (context?.choicePolicy !== "fixed") return buildQuestion(word, () => questionOptions(tx, userId, word));

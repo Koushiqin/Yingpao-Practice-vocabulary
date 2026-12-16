@@ -115,7 +115,7 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     const { item, question } = member;
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
     let card = storedAssessmentQuestionHandler(question).card(identity, question);
-    if ((card.mode === "english-to-chinese-fill" || card.mode === "audio-to-chinese-fill") && question.pendingGrading) {
+    if ((card.mode === "english-to-chinese-fill" || "audioUrl" in card) && question.pendingGrading) {
       const { answerZh, answerEn, failure, claimExpiresAt } = question.pendingGrading;
       card = { ...card, pendingGrading: {
         status: failure || claimExpiresAt <= now ? "retry" : "grading", answerZh,
@@ -526,15 +526,22 @@ async function actOnQuestion(
     : null);
   const handler = storedAssessmentQuestionHandler(question);
   const fillAction = input.action === "fill-answer" || input.action === "retry-grading";
-  const storedFill = question.assessmentMethod === "english-to-chinese-fill" || question.assessmentMethod === "audio-to-chinese-fill";
+  const dualFill = question.assessmentMethod === "audio-to-english-chinese-fill";
+  const storedFill = dualFill || question.assessmentMethod === "english-to-chinese-fill" || question.assessmentMethod === "audio-to-chinese-fill";
   if (fillAction && !storedFill) return conflict();
   if (storedFill && !fillAction) throw new LearningError("这道题需要填写中文释义。", 400);
-  if (input.action === "fill-answer" && (input.answerEn !== undefined || !input.answerZh.trim())) {
-    throw new LearningError("这道题只需要填写中文释义。", 400);
+  if (input.action === "fill-answer") {
+    if (dualFill && (!input.answerEn?.trim() || !input.answerZh.trim())) {
+      throw new LearningError("请填写英文拼写和中文释义。", 400);
+    }
+    if (!dualFill && (input.answerEn !== undefined || !input.answerZh.trim())) {
+      throw new LearningError("这道题只需要填写中文释义。", 400);
+    }
   }
   if (submission) {
     const sameAnswer = fillAction
-      ? input.action === "retry-grading" || input.answerZh === submission.answer
+      ? input.action === "retry-grading"
+        || (dualFill ? JSON.stringify([input.answerEn, input.answerZh]) : input.answerZh) === submission.answer
       : input.action !== "reveal" && handler.matchesSubmission(input, submission.answer);
     if (submission.userId !== userId || !sameAnswer) {
       return conflict();
@@ -566,10 +573,12 @@ async function actOnQuestion(
   if (fillAction) {
     const snapshot = readFillSnapshot(question.fillSnapshot);
     if (!snapshot) return conflict();
-    if (input.action === "fill-answer" && pendingGrading && pendingGrading.answerZh !== input.answerZh) return conflict();
-    const originalAnswer = input.action === "fill-answer" ? input.answerZh : pendingGrading?.answerZh;
-    if (originalAnswer === undefined) return conflict();
-    answer = originalAnswer;
+    if (input.action === "fill-answer" && pendingGrading
+      && (pendingGrading.answerZh !== input.answerZh || pendingGrading.answerEn !== (input.answerEn ?? null))) return conflict();
+    const answerZh = input.action === "fill-answer" ? input.answerZh : pendingGrading?.answerZh;
+    const answerEn = input.action === "fill-answer" ? input.answerEn : pendingGrading?.answerEn;
+    if (answerZh === undefined || (dualFill && !answerEn)) return conflict();
+    answer = dualFill ? JSON.stringify([answerEn, answerZh]) : answerZh;
     if (grading) {
       if (pendingGrading?.claimId !== grading.claimId) return readState(tx, userId, round, now);
       if (grading.result.kind !== "graded") {
@@ -583,17 +592,19 @@ async function actOnQuestion(
     } else if (pendingGrading && (input.action === "fill-answer"
       || (!pendingGrading.failure && pendingGrading.claimExpiresAt > now))) {
       return readState(tx, userId, round, now);
-    } else if (!pendingGrading && snapshot.acceptedMeaningsZh.includes(answer.trim())) {
+    } else if (dualFill && answerEn?.trim() !== snapshot.word) {
+      correct = false;
+    } else if (!pendingGrading && snapshot.acceptedMeaningsZh.includes(answerZh.trim())) {
       correct = true;
     } else {
       const claimId = randomUUID();
       const lease = { claimId, claimExpiresAt: new Date(now.getTime() + gradingLeaseMs), failure: null };
       await tx.pendingAssessmentGrading.upsert({
         where: { questionId: question.id },
-        create: { questionId: question.id, answerZh: answer, ...lease },
+        create: { questionId: question.id, answerZh, answerEn, ...lease },
         update: lease,
       });
-      return { phase: "grading-claimed", claimId, gradingInput: { ...snapshot, studentAnswerZh: answer } };
+      return { phase: "grading-claimed", claimId, gradingInput: { ...snapshot, studentAnswerZh: answerZh } };
     }
   } else {
     correct = handler.judge(input, question);

@@ -200,4 +200,75 @@ test("teacher listening assessments through the study and audio routes", async t
       assert.equal(await progress(id), 1);
     }
   });
+
+  await t.test("dual fill grades English before Chinese and resumes both original inputs", async () => {
+    const dualMode = "audio-to-english-chinese-fill";
+    await db.word.update({ where: { id: "private-word-id" }, data: { spelling: "Bank" } });
+    await writeFile(assetPath, mp3);
+    const first = async id => {
+      await publish(id, [dualMode]);
+      const { card } = await start(id);
+      assert.equal(card.mode, dualMode);
+      assert.deepEqual(Object.keys(card).sort(), ["audioUrl", "mode", "questionId", "submissionId"]);
+      return card;
+    };
+    const submit = (id, card, answers, status) => round(id, { action: "fill-answer", ...ref(card), ...answers }, status);
+    const retry = (id, card) => round(id, { action: "retry-grading", ...ref(card) });
+    const answers = { answerEn: " Bank ", answerZh: "办理存贷款的金融机构" };
+    let calls = 0;
+    const grade = async () => {
+      calls++;
+      return { correct: false };
+    };
+
+    await withChineseGrader(grade, async () => {
+      for (const [id, answerEn] of [["wrong-case", "bank"], ["wrong-spacing", "B ank"]]) {
+        const card = await first(id);
+        const wrong = await submit(id, card, { ...answers, answerEn });
+        assert.equal(wrong.phase, "mistakes");
+        assert.equal(wrong.answerFeedback.correct, false);
+        assert.equal(await progress(id), 0);
+        await submit(id, card, answers, 409);
+      }
+      assert.equal(calls, 0);
+      const card = await first("wrong-meaning");
+      await submit("wrong-meaning", card, { answerZh: answers.answerZh }, 400);
+      await submit("wrong-meaning", card, { answerEn: answers.answerEn }, 400);
+      assert.equal(calls, 0);
+      const wrong = await submit("wrong-meaning", card, { ...answers, answerZh: "河岸" });
+      assert.equal(wrong.phase, "mistakes");
+      assert.equal(wrong.answerFeedback.correct, false);
+      assert.equal(calls, 1);
+    });
+
+    t.mock.timers.setTime(Date.parse("2026-12-16T15:59:59Z"));
+    const card = await first("dual-retry");
+    assert.equal((await media("dual-retry", card.audioUrl)).status, 200);
+    await withChineseGrader(async () => { throw new Error("grading unavailable"); }, async () => {
+      assert.equal((await submit("dual-retry", card, answers)).card.pendingGrading.status, "retry");
+    });
+    const resumed = (await round("dual-retry")).card;
+    assert.deepEqual(ref(resumed), ref(card));
+    assert.deepEqual(resumed.pendingGrading, { ...answers, status: "retry" });
+    await submit("dual-retry", card, { ...answers, answerEn: "Bank" }, 409);
+    t.mock.timers.setTime(Date.parse("2026-12-16T16:00:01Z"));
+    await withChineseGrader(async input => {
+      assert.equal(input.word, "Bank");
+      assert.equal(input.studentAnswerZh, answers.answerZh);
+      return { correct: true };
+    }, async () => {
+      const done = await retry("dual-retry", card);
+      assert.equal(done.phase, "complete");
+      assert.equal(done.todayLearned, 1);
+      assert.equal(await progress("dual-retry"), 1);
+      const replay = await submit("dual-retry", card, answers);
+      assert.equal(replay.phase, "replayed-answer");
+      assert.equal(replay.result.firstLearnedAt, "2026-12-16T16:00:01.000Z");
+      assert.equal(replay.result.dueOn, "2026-12-18");
+    });
+
+    const lost = await first("dual-lost-audio");
+    await rm(assetPath);
+    assert.equal((await check("dual-lost-audio", lost)).card.mode, "self-assessment");
+  });
 });

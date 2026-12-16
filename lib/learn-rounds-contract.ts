@@ -47,7 +47,9 @@ type RoundProgress = LearnRoundCursor & {
 export type RoundStudyCard = Pick<StudyCard, "wordId" | "spelling" | "phoneticUk" | "phoneticUs" | "annotations">
   & RevealedAnswer & { itemId: string; audioUrl?: string };
 
-export type RoundTestCard = (QuestionRef & { mode: "audio-to-chinese-fill"; audioUrl: string; pendingGrading?: PendingGradingCard })
+export type RoundTestCard = (QuestionRef & {
+  mode: "audio-to-chinese-fill" | "audio-to-english-chinese-fill"; audioUrl: string; pendingGrading?: PendingGradingCard;
+})
   | (QuestionRef & Pick<StudyCard, "wordId" | "spelling"> & (
   | { mode: "choice"; options: string[] }
   | { mode: "english-to-chinese-fill"; pendingGrading?: PendingGradingCard }

@@ -10,7 +10,7 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round", "fill", "listening"];
+const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round", "fill", "listening", "dual-fill"];
 const audioFixtureId = randomUUID();
 const audioFixture = new URL("../tests/fixtures/assessment-tone.mp3", import.meta.url);
 const ids = Object.fromEntries(students.map(name => [name, "acceptance-" + name]));
@@ -511,16 +511,25 @@ async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
   console.log("整页刷新恢复通过：身份拒绝和失效快照转为普通重读，冲突和暂时失败保留原考核游标及手动重试。");
 }
 
-async function verifyChineseFill(browser, { workspace, sync, round, switchStudent }) {
-  browser.setScenario("填空判分失败后刷新并重试原答案");
-  await sync({ ...task, taskId: "acceptance-fill", studentIds: [ids.fill], wordCount: 1,
-    assessmentMethods: ["english-to-chinese-fill"] });
-  await switchStudent("fill");
+async function verifyChineseFill(browser, { workspace, sync, round, switchStudent }, student = "fill") {
+  const dual = student === "dual-fill";
+  const mode = dual ? "audio-to-english-chinese-fill" : "english-to-chinese-fill";
+  browser.setScenario(dual ? "音译英中判分失败后刷新并恢复双栏" : "填空判分失败后刷新并重试原答案");
+  await sync({ ...task, taskId: ids[student], studentIds: [ids[student]], wordCount: 1,
+    assessmentMethods: [mode] });
+  await switchStudent(student);
   await browser.navigate("/learn");
-  const readRound = () => round(undefined, "fill");
+  const readRound = () => round(undefined, student);
   await browseAndStartRound(browser, readRound);
   const { card } = await readRound();
-  assert.equal(card.mode, "english-to-chinese-fill");
+  assert.equal(card.mode, mode);
+  const answerEn = " " + vocabulary[0].spelling + " ";
+  if (dual) {
+    assert.equal(await browser.buttonPresent("播放音频"), true);
+    assert.doesNotMatch(JSON.stringify(card), /acceptancefirst|验收第一词/);
+    await browser.visible("英文拼写");
+    await browser.fill("answerEn", answerEn);
+  }
   const answer = "验收手填释义";
   await browser.fill("answerZh", answer);
   await browser.click("提交答案");
@@ -528,12 +537,16 @@ async function verifyChineseFill(browser, { workspace, sync, round, switchStuden
   await browser.navigate("/learn");
   await browser.visible("暂时无法判分，请重试");
   assert.equal(await browser.evaluate(() => document.querySelector("input[name=answerZh]")?.value), answer);
+  if (dual) {
+    assert.equal(await browser.evaluate(() => document.querySelector("input[name=answerEn]")?.value), answerEn);
+  }
   assert.deepEqual(refs((await readRound()).card), refs(card));
   await writeFile(join(workspace, "acceptance-grading-ready"), "");
   await browser.click("重试判分");
   await browser.visible("本组完成");
   await browser.visible("第 1 题：通过");
   assert.equal((await readRound()).completed, 1);
+  await rm(join(workspace, "acceptance-grading-ready"));
 }
 
 async function verifyAudioFill({ origin, workspace, basePath }, browser) {
@@ -718,6 +731,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await verifyQuestionRecoveryReload(browser, { sync, switchStudent });
     await verifyMixedAnswerFeedback({ workspace }, browser, { page, post, sync, round, switchStudent });
     await verifyChineseFill(browser, { workspace, sync, round, switchStudent });
+    await verifyChineseFill(browser, { workspace, sync, round, switchStudent }, "dual-fill");
     await verifyAudioFill({ origin, workspace, basePath: "" }, browser);
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");

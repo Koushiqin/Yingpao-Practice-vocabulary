@@ -236,7 +236,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
         {state?.phase === "test" && ref && (
           <>
             <p>测试 {state.position} / {state.roundTotal}</p>
-            {state.card.mode === "audio-to-chinese-fill" ? (
+            {"audioUrl" in state.card ? (
               <RoundAudioControl key={state.card.audioUrl} audioUrl={state.card.audioUrl} disabled={disabled}
                 onFailure={() => send({ action: "check-question-audio", ...ref })} />
             ) : <h2 className="study-spelling" lang="en">{state.card.spelling}</h2>}
@@ -247,9 +247,10 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
                     onClick={() => submitAnswer({ action: "answer", ...ref, answer })}>{answer}</button>
                 ))}
               </div>
-            ) : (state.card.mode === "english-to-chinese-fill" || state.card.mode === "audio-to-chinese-fill") ? (
+            ) : (state.card.mode === "english-to-chinese-fill" || "audioUrl" in state.card) ? (
               <RoundAnswerForm key={ref.questionId} pendingGrading={state.card.pendingGrading} disabled={disabled}
-                submit={answerZh => submitAnswer({ action: "fill-answer", ...ref, answerZh })}
+                requireEnglish={state.card.mode === "audio-to-english-chinese-fill"}
+                submit={answers => submitAnswer({ action: "fill-answer", ...ref, ...answers })}
                 retry={() => submitAnswer({ action: "retry-grading", ...ref })}
                 reread={() => send({ action: "resume" })} />
             ) : state.card.meaning === undefined ? (
