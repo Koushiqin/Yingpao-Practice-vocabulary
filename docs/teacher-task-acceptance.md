@@ -2,11 +2,12 @@
 
 ## 本地验收
 
-在独立合并候选中执行。验证脚本使用临时 SQLite 库、两名测试学生、一份合成有序词库和两个上海学习日。测试认证与可控时间只存在于绑定回环地址的临时 Next.js 服务副本中。
+在独立合并候选中执行。验证脚本使用临时 SQLite 库、测试学生、合成有序词库和可控的上海学习日。测试认证与可控时间只存在于绑定回环地址的临时 Next.js 服务副本中。
 
 ```powershell
 node scripts/verify-teacher-tasks-browser.mjs
 node scripts/verify-teacher-tasks-browser.mjs --http-only
+node scripts/verify-teacher-assessment-entry.mjs
 node --env-file=tests/demo.env --import tsx --test tests/teacher-task-upgrade.test.mjs
 npm.cmd run typecheck
 npm.cmd run build
@@ -14,6 +15,8 @@ npm.cmd run verify:12
 ```
 
 默认命令使用 Chrome、Chromium 或 Edge 执行浏览器验收。可用 `VOCAB_BROWSER_PATH` 指定已安装的浏览器路径。`--http-only` 使用相同的本地任务和学生身份检查 HTTP、服务端页面与学习状态，浏览器点击行为仍由默认命令验收。运行完整 `npm test` 时，使用项目现有临时服务工具提供 `TEST_ORIGIN`，使探活与导入切换测试命中本次工作树。
+
+旧学习入口浏览器验收独立运行 `node scripts/verify-teacher-assessment-entry.mjs`。脚本在 `/` 和 `/vocabulary` 各验证两条路径。旧入口新开配置任务时收到专用 `409` 并转入分轮学习，已开启的旧组则先完成原题再进入分轮。两条路径均检查刷新后恢复同一分轮组。`verify:12` 的结果需配合该脚本的四条 `Passed` 记录使用。
 
 本地迁移用例从 01 前的迁移集建立旧数据库，加入进行中的学习与复习、历史提交及旧设置，再使用当前迁移脚本升级。升级后通过公开端点核验会话 ID、题目、作答重放、到期日和容量，通过首页核验自主目标进度。
 
@@ -32,6 +35,26 @@ npm.cmd run verify:12
 两词组的首题已在服务端保存时，浏览器仍停在第一题并显示网络错误。页面重提同一答案后恢复到第二题并清除错误，通过数保持 `1 / 2`，首词的到期日、复习阶段和待重测状态保持一致。临时屏蔽页面恢复时，新用例在等待第二题处失败。两条路径的接口回归均执行了 Task 01 的同组重试用例。
 
 回归覆盖首页自主目标、复习完成分流、词书「保存并返回」、私有词书隔离及 Excel 导入。首轮 `verify:12` 在 `/vocabulary` 回归的临时服务预热阶段超时，同一提交重跑后所有本地项通过。独立教师分支 `e67bd5e` 的 133 项历史结果仍保留在原执行计划。
+
+### 2026-12-16 多考核方式修复候选
+
+本机验收代码为 `e3f60448249fb3ea47e8b6c52f7a6928eb5bb365`。独立旧入口脚本的四条场景均输出 `Passed`。
+
+| 基路径 | 旧入口收到专用 409 后进入分轮 | 已开启的旧组完成后进入分轮 |
+| --- | --- | --- |
+| `/` | 通过，刷新恢复同一分轮组 | 通过，刷新恢复同一分轮组 |
+| `/vocabulary` | 通过，刷新恢复同一分轮组 | 通过，刷新恢复同一分轮组 |
+
+| 命令 | 结果 |
+| --- | --- |
+| `node scripts/verify-teacher-assessment-entry.mjs` | 退出 0，四个旧入口场景通过 |
+| `node scripts/verify-teacher-tasks-browser.mjs` | 退出 0，逐题判定、原答案重放、分任务结算和暂停后整页刷新恢复通过 |
+| `npm.cmd run verify:12` | 退出 0，类型检查和 6 项重置测试通过。双路径各 156 项回归通过，主流程和 Excel 浏览器阶段均通过 |
+| `npm.cmd run build` | 退出 0，生产构建通过 |
+
+独立审查发现，移除前序自主词后，教师题反馈可能显示移除前的题号。新增增量迁移保存提交时的显示题号，重放沿用该快照。旧库升级用例验证已有提交的历史字段保持原值，新增题号字段为空。
+
+本次命令日志位于功能工作树的 `.superpowers/sdd/2026-12-15-teacher-task-assessments/`，文件名前缀为 `task-08-accepted-`。截图位于 `.superpowers/verify-12/2026-12-16T05-50-02-064Z-27616/screenshots/`，两个基路径各 9 张。
 
 ## 真实宿主验收
 
