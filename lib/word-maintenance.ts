@@ -56,12 +56,13 @@ export function editCustomMeaning(userId: string, wordId: string, change: string
         item: { wordId, completed: false, skipped: false, session: { userId, active: true } },
       },
       select: {
-        itemId: true, options: true, roundMember: { select: { sessionId: true, round: true } },
+        itemId: true, options: true, assessmentMethod: true, assessmentFallback: true,
+        roundMember: { select: { sessionId: true, round: true } },
         roundQuestion: { select: { id: true, sessionId: true, assessment: { select: { methods: true } } } },
       },
     });
     const changedRounds = new Set<string>();
-    for (const { itemId, options, roundMember, roundQuestion } of pendingQuestions) {
+    for (const { itemId, options, assessmentMethod, assessmentFallback, roundMember, roundQuestion } of pendingQuestions) {
       const selfAssessment = readOptions(options).length === 0;
       if (roundQuestion || roundMember) {
         const nextOptions = selfAssessment ? [] : await questionOptions(tx, userId, updatedWord);
@@ -69,7 +70,7 @@ export function editCustomMeaning(userId: string, wordId: string, change: string
           throw new LearningError("暂时无法按原考核方式重新出题，请稍后继续。");
         }
         const question = await tx.studyQuestion.create({
-          data: { itemId, ...questionContent(updatedWord), options: nextOptions },
+          data: { itemId, ...questionContent(updatedWord), options: nextOptions, assessmentMethod, assessmentFallback },
         });
         if (roundQuestion) {
           await tx.learnRoundQuestion.update({ where: { id: roundQuestion.id }, data: { questionId: question.id } });

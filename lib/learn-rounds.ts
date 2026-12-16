@@ -1,6 +1,6 @@
 import type { LearnRound, Prisma } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
-import { buildAssessmentQuestion } from "./assessment-questions";
+import { assessmentCandidates, buildConfiguredAssessmentQuestion } from "./assessment-questions";
 import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
@@ -171,8 +171,9 @@ async function startTest(tx: Tx, userId: string, round: LearnRound, members: Rou
   for (const [testPosition, { member, assessment }] of order.entries()) {
     const word = byId.get(member.item.wordId)!;
     const methods = normalizeAssessmentMethods(assessment?.methods ?? undefined);
-    const build = methods && await buildAssessmentQuestion(tx, userId, word, methods[0]);
-    if (build?.kind === "unavailable") throw new LearningError("暂时无法出题，请稍后继续。");
+    const candidateOrder = methods && assessmentCandidates(methods);
+    const build = candidateOrder && await buildConfiguredAssessmentQuestion(tx, userId, word, candidateOrder);
+    if (candidateOrder && !build) throw new LearningError("暂时无法出题，请稍后继续。");
     const question = await tx.studyQuestion.create({
       data: {
         itemId: member.itemId,
@@ -183,6 +184,7 @@ async function startTest(tx: Tx, userId: string, round: LearnRound, members: Rou
       await tx.learnRoundQuestion.create({ data: {
         sessionId: round.sessionId, round: round.round, position: testPosition,
         assessmentId: assessment.id, questionId: question.id,
+        candidateOrder, candidateIndex: build?.candidateIndex,
       } });
       continue;
     }

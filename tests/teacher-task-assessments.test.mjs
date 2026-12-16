@@ -106,6 +106,93 @@ test("configured teacher assessments through the study routes", async t => {
     assert.equal((await round("race")).sessionId, state.sessionId);
   });
 
+  await t.test("configured alternatives and fallback self-assessments keep separate settlement", async t => {
+    const id = "missing-distractors";
+    const wordId = "no-english-distractors";
+    await db.word.create({ data: {
+      id: wordId, spelling: "unique", meaning: "only definition", meaningEn: "only definition",
+    } });
+    const version = "no-distractors";
+    await db.teacherBookVersion.create({ data: {
+      bookId: "test-book", version, bookTitle: "Test book", words: { create: { wordId, position: 1 } },
+    } });
+    await publish(id, ["choice", "self-assessment"], "available-alternative", { version });
+    await publish(id, "choice", "requires-fallback", { version });
+    t.mock.method(Math, "random", () => 0.75);
+    let state = await start(id);
+    assert.equal(state.roundTotal, 2);
+    const attempts = await db.learnRoundQuestion.findMany({
+      where: { sessionId: state.sessionId }, include: { question: true },
+    });
+    const alternative = attempts.find(attempt => attempt.question.assessmentFallback === false);
+    const fallback = attempts.find(attempt => attempt.question.assessmentFallback === true);
+    assert.equal(alternative.question.assessmentMethod, "self-assessment");
+    assert.deepEqual(alternative.candidateOrder, ["choice", "self-assessment"]);
+    assert.equal(alternative.candidateIndex, 1);
+    assert.equal(fallback.question.assessmentMethod, "self-assessment");
+    assert.deepEqual(fallback.candidateOrder, ["choice"]);
+    assert.equal(fallback.candidateIndex, 1);
+
+    while (state.phase === "test") {
+      const { card } = state;
+      assert.equal(card.mode, "self-assessment");
+      const resumed = await round(id);
+      assert.deepEqual(ref(resumed.card), ref(card));
+      assert.equal(resumed.card.mode, card.mode);
+      const before = await progress(id);
+      await round(id, { action: "reveal", ...ref(card) });
+      assert.deepEqual(await progress(id), before);
+      state = await round(id, { action: "self-assess", ...ref(card), passed: card.questionId === alternative.questionId });
+    }
+    assert.deepEqual(await progress(id), { "available-alternative": 1, "requires-fallback": 0 });
+    assert.equal(state.completed, 0);
+    state = await start(id, await round(id, { action: "continue", ...cursor(state) }));
+    assert.equal(state.roundTotal, 1);
+    state = await round(id, await prepareAnswer(id, state.card));
+    assert.equal(state.completed, 1);
+    assert.deepEqual(await progress(id), { "available-alternative": 1, "requires-fallback": 1 });
+  });
+
+  await t.test("each new round draws a fresh first method for the unanswered assessment", async t => {
+    let draw = 0.75;
+    const random = t.mock.method(Math, "random", () => draw);
+    for (const [first, second] of [[0.75, 0.25], [0.25, 0.25]]) {
+      const id = "random-" + first;
+      draw = first;
+      await publish(id, ["choice", "self-assessment"]);
+      await publish(id, "choice", id + "-already-passed", { startPosition: 2 });
+      let state = await start(id);
+      assert.equal(state.roundTotal, 2);
+      let original;
+      while (state.phase === "test") {
+        const { card } = state;
+        const isRandom = card.wordId === "word-0";
+        if (isRandom) {
+          original = card;
+          assert.equal(card.mode, first === 0.75 ? "choice" : "self-assessment");
+          const draws = random.mock.callCount();
+          assert.deepEqual((await round(id)).card, card);
+          assert.equal(random.mock.callCount(), draws);
+        }
+        state = await round(id, await prepareAnswer(id, card, !isRandom));
+      }
+      assert.equal(state.phase, "mistakes");
+      draw = second;
+      const draws = random.mock.callCount();
+      state = await start(id, await round(id, { action: "continue", ...cursor(state) }));
+      assert.equal(random.mock.callCount(), draws + 1);
+      assert.equal(state.roundTotal, 1);
+      assert.equal(state.card.mode, "self-assessment");
+      assert.notEqual(state.card.questionId, original.questionId);
+      const saved = await db.studyQuestion.findMany({
+        where: { id: { in: [original.questionId, state.card.questionId] } },
+      });
+      assert.equal(saved.length, 2);
+      assert.ok(saved.every(question => question.assessmentFallback === false));
+      assert.equal(saved.find(question => question.id === state.card.questionId).assessmentMethod, "self-assessment");
+    }
+  });
+
   await t.test("equal configurations share a question and a mixed group counts unique words", async () => {
     const id = "mixed";
     await publish(id, ["choice", "self-assessment"], "mixed-a");
@@ -241,7 +328,13 @@ test("configured teacher assessments through the study routes", async t => {
     const stale = await answerFor(state.card, "before-edit");
     const firstProgress = await progress(id);
     assert.equal(Object.values(firstProgress).reduce((sum, count) => sum + count, 0), 1);
+    const pendingKinds = async () => (await db.learnRoundQuestion.findMany({
+      where: { sessionId: state.sessionId, question: { submission: null } }, orderBy: { position: "asc" },
+      select: { question: { select: { assessmentMethod: true, assessmentFallback: true } } },
+    })).map(({ question }) => question);
+    const originalKinds = await pendingKinds();
     await as(id, () => post(wordRoute.PATCH, { wordId: target.id, meaning: "after-edit" }, 200, "PATCH"));
+    assert.deepEqual(await pendingKinds(), originalKinds);
     await round(id, stale, 409);
     state = await round(id);
     assert.notEqual(state.card.questionId, stale.questionId);

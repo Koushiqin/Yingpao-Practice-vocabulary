@@ -329,6 +329,8 @@ model StudyQuestion {
   meaningVersion Int
   explanation    Json?
   revealedAt     DateTime?
+  assessmentMethod String?
+  assessmentFallback Boolean?
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
   roundMember    LearnRoundMember?
@@ -403,6 +405,8 @@ model LearnRoundQuestion {
   position     Int
   assessmentId String
   questionId   String? @unique
+  candidateOrder Json?
+  candidateIndex Int?
   state        LearnRound @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
   assessment   StudyAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   question     StudyQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
