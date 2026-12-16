@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundStudyCard } from "../../lib/learn-rounds-contract";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundAnswerFeedback, RoundStudyCard } from "../../lib/learn-rounds-contract";
 import type { RevealedAnswer } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 import { postStudy } from "../../lib/study-client";
@@ -62,9 +62,14 @@ function StudyContent({ card }: { card: RoundStudyCard }) {
   );
 }
 
+function feedbackForRound(state?: LearnRoundState, feedback?: RoundAnswerFeedback) {
+  return state && "round" in state && feedback?.sessionId === state.sessionId && feedback.round === state.round
+    ? feedback : undefined;
+}
+
 export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: string; legacyEndpoint: string; demo: boolean }) {
   const router = useRouter();
-  const [state, setState] = useState<LearnRoundState>();
+  const [{ state, feedback }, setView] = useState<{ state?: LearnRoundState; feedback?: RoundAnswerFeedback }>({});
   const [pending, setPending] = useState(true);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState("");
@@ -76,10 +81,19 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
     setError("");
     setPending(true);
     inFlight.current = postStudy<LearnRoundResponse>(endpoint, input).then(async data => {
+      if (data.phase === "replayed-answer" && !data.state) {
+        setView(current => ({
+          ...current,
+          feedback: feedbackForRound(current.state, data.answerFeedback) ?? current.feedback,
+        }));
+      }
       const nextState = data.phase === "replayed-answer"
         ? data.state ?? await postStudy<LearnRoundState>(endpoint, { action: "resume" })
         : data;
-      setState(nextState);
+      setView(current => ({
+        state: nextState,
+        feedback: feedbackForRound(nextState, data.answerFeedback) ?? feedbackForRound(nextState, current.feedback),
+      }));
       return true;
     }).catch(failure => {
       setError(failure instanceof Error ? failure.message : "学习请求失败，请重试。");
@@ -108,7 +122,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
     return <LearningCard key={state.sessionId} endpoint={legacyEndpoint} legacy={{
       sessionId: state.sessionId,
       resumeRounds: () => {
-        setState(undefined);
+        setView({});
         send({ action: "resume" });
       },
     }} />;
@@ -134,6 +148,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
         <p>每日新词目标 <strong>{plan.autonomousPassed} / {plan.autonomousGoal}</strong> 个词</p>
       )}
       <div className="study-step">
+        {feedback && <p role="status">第 {feedback.position} 题：{feedback.correct ? "通过" : "未通过"}</p>}
         {!state && pending && <p role="status">正在载入学习进度…</p>}
         {showPlanResult && plan?.status === "complete" && <h2>今日学习完成</h2>}
         {showPlanResult && plan?.status === "no-plan" && !unplannedDemo && <h2>今日无学习计划</h2>}

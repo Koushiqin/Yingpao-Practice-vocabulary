@@ -1,7 +1,7 @@
-import type { LearnRound, LearnRoundQuestion, Prisma } from "@prisma/client";
+import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError } from "./assessment-questions";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundAnswerFeedback, RoundTestCard } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
@@ -230,6 +230,17 @@ type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
 type RetryAction = Extract<LearnRoundAction, { action: "retry-question" }>;
 type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }>;
 
+function answerFeedback(
+  submission: StudySubmission,
+  source: { sessionId: string; round: number; position: number | null } | null,
+): RoundAnswerFeedback | undefined {
+  if (!source || source.position === null) return;
+  return {
+    questionId: submission.questionId, submissionId: submission.id, correct: submission.correct,
+    sessionId: source.sessionId, round: source.round, position: source.position + 1,
+  };
+}
+
 async function retryQuestion(tx: Tx, userId: string, input: RetryAction, now: Date): Promise<LearnRoundResponse> {
   const entry = await tx.learnRoundQuestion.findFirst({
     where: {
@@ -243,7 +254,10 @@ async function retryQuestion(tx: Tx, userId: string, input: RetryAction, now: Da
   const { question, state } = entry;
   if (question?.submission) {
     const result = toAnswerResult(question.submission, question);
-    return { phase: "replayed-answer", result, ...(state.session.active && { state: await readState(tx, userId, state, now) }) };
+    return {
+      phase: "replayed-answer", result, answerFeedback: answerFeedback(question.submission, entry),
+      ...(state.session.active && { state: await readState(tx, userId, state, now) }),
+    };
   }
   if (!state.session.active || state.round !== input.round || state.phase !== "test") return conflict();
   const current = testOrder(await membersFor(tx, state)).find(row => !row.question?.submission);
@@ -365,11 +379,16 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
         _count: { select: { teacherBatches: true } },
       } },
       submission: true,
+      roundQuestion: { select: { sessionId: true, round: true, position: true } },
+      roundMember: { select: { sessionId: true, round: true, testPosition: true } },
     },
   });
   const round = question?.item.session.roundState;
   if (!question || !round) return conflict();
-  const { item, submission } = question;
+  const { item, submission, roundMember } = question;
+  const source = question.roundQuestion ?? (item._count.teacherBatches && roundMember
+    ? { ...roundMember, position: roundMember.testPosition }
+    : null);
   const options = readOptions(question.options);
   if (submission) {
     const sameAnswer = submission.userId === userId && (
@@ -379,7 +398,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     if (!sameAnswer) return conflict();
     const result = toAnswerResult(submission, question);
     const state = item.session.active ? await readState(tx, userId, round, now) : undefined;
-    return { phase: "replayed-answer", result, ...(state ? { state } : {}) };
+    return { phase: "replayed-answer", result, state, answerFeedback: answerFeedback(submission, source) };
   }
   if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
     || item.word.meaningVersion !== question.meaningVersion) {
@@ -421,7 +440,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   const hasNext = order.some(entry => entry.questionId !== question.id && !entry.question?.submission);
   const phase = hasNext ? "test" : !correct || wrongMembers(members).length ? "mistakes" : "complete";
   const { completed } = await progressCounts(tx, round.sessionId);
-  await tx.studySubmission.create({
+  const saved = await tx.studySubmission.create({
     data: {
       userId, id: input.submissionId, questionId: question.id,
       answer: input.action === "answer" ? input.answer : String(input.passed),
@@ -429,19 +448,20 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
       todayLearned: await countLearnedToday(userId, tx, now), completed, finished: phase === "complete",
     },
   });
-  return readState(tx, userId, await updateRound(tx, round, { phase }), now);
+  const state = await readState(tx, userId, await updateRound(tx, round, { phase }), now);
+  return { ...state, answerFeedback: answerFeedback(saved, source) };
 }
 
 export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
-  const state = await inStudyTransaction(userId, (tx, now) => {
+  const state = await inStudyTransaction<LearnRoundResponse>(userId, (tx, now) => {
     if ("sessionId" in input) return navigateRound(tx, userId, input, now);
     if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
     return resume(tx, userId, now, input.action === "continue-autonomous");
   });
   // Persist the round order or previous answer before generating the next question.
-  return state.phase === "question-unavailable" && !state.canRetry
-    ? generatePendingQuestion(userId, state, input.action === "resume")
-    : state;
+  if (state.phase !== "question-unavailable" || state.canRetry) return state;
+  const next = await generatePendingQuestion(userId, state, input.action === "resume");
+  return { ...next, answerFeedback: state.answerFeedback };
 }
 
 export async function updateRoundAfterRemoval(tx: Tx, round: LearnRound) {

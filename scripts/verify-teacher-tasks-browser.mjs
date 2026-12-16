@@ -159,6 +159,7 @@ async function verifyLostAnswerResponse({ workspace, database }, browser, { page
     assert.equal(beforeRetry?.dueOn, "2026-12-12");
     await browser.click(answerLabel);
     await browser.visible("测试 2 / 2");
+    await browser.visible("第 1 题：通过");
     assert.equal(await browser.evaluate(() => document.querySelector(".study-spelling")?.textContent), second.card.spelling);
     assert.equal(await browser.evaluate(() => document.querySelector("[role=alert]")?.textContent ?? null), null);
     assert.deepEqual(await readRound(), second);
@@ -181,6 +182,7 @@ async function verifyLostAnswerResponse({ workspace, database }, browser, { page
   await round({ action: "next-group", ...cursor(completed) }, "bob");
   await browser.click(secondCard.mode === "choice" ? meanings[secondCard.spelling] : "想起来了");
   await browser.visible("今日学习完成");
+  assert.equal(await browser.evaluate(() => /第 \d+ 题：/.test(document.body.innerText)), false);
   console.log("答题响应丢失恢复通过：重提第一题恢复到第二题，教师任务进度与复习排期各结算一次。");
 }
 
@@ -200,18 +202,46 @@ async function verifyConfiguredOverlap({ workspace, database }, browser, { page,
   await browser.navigate("/learn");
   const readRound = () => round(undefined, "carol");
   await browseAndStartRound(browser, readRound, card => assert.equal(card.wordId, word.id));
+  let firstAnswer;
   for (let position = 1; position <= 2; position++) {
     const state = await readRound();
     assert.equal(state.card.wordId, word.id);
     assert.equal(state.position, position);
     assert.equal(state.roundTotal, 2);
     await browser.visible(`测试 ${position} / 2`);
-    if (state.card.mode === "choice") await browser.click(word.meaning);
-    else {
-      await browser.click("揭晓释义");
-      await browser.click("没想起来");
+    const passed = state.card.mode === "choice";
+    if (position === 1) {
+      firstAnswer = passed ? { action: "answer", answer: word.meaning, ...refs(state.card) }
+        : { action: "self-assess", passed: false, ...refs(state.card) };
+      // Keep the real submission and emulate the next card being unavailable to this browser.
+      await browser.evaluate(questionId => {
+        const send = window.fetch;
+        window.fetch = async (input, init) => {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          if (body?.action === "resume") {
+            window.fetch = send;
+            return Response.json({ message: "验收：暂时无法读取进度" }, { status: 503 });
+          }
+          const response = await send(input, init);
+          if (body?.questionId !== questionId || !["answer", "self-assess"].includes(body.action) || !response.ok) return response;
+          const { card, ...state } = await response.json();
+          return Response.json({ ...state, phase: "question-unavailable", roundQuestionId: "browser-fixture", canRetry: false });
+        };
+      }, state.card.questionId);
     }
-    if (position === 1) await browser.visible("测试 2 / 2");
+    if (!passed) await browser.click("揭晓释义");
+    await browser.click(passed ? word.meaning : "没想起来");
+    const feedback = `第 ${position} 题：${passed ? "通过" : "未通过"}`;
+    await browser.visible(feedback);
+    if (position === 1) {
+      await browser.visible("暂时无法出题，请稍后继续");
+      await browser.click("稍后继续");
+      await browser.visible("验收：暂时无法读取进度");
+      await browser.visible(feedback);
+      await browser.click("重新读取进度");
+      await browser.visible(passed ? "揭晓释义" : word.meaning);
+      await browser.visible(feedback);
+    }
   }
   await browser.visible("错词汇总");
   assert.equal((await readRound()).completed, 0);
@@ -221,7 +251,23 @@ async function verifyConfiguredOverlap({ workspace, database }, browser, { page,
   assert.match(await page("/", "carol"), /今日已学 <strong>0<\/strong>/);
   await browser.click("继续学习");
   await browser.visible("学习 1 / 1");
+  assert.equal(await browser.evaluate(() => /第 \d+ 题：/.test(document.body.innerText)), false);
+  const previousReplay = await round(firstAnswer, "carol");
+  assert.equal(previousReplay.phase, "replayed-answer");
+  assert.equal(previousReplay.answerFeedback.round, 1);
+  assert.equal(previousReplay.state.round, 2);
+  await browser.evaluate(replay => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await send(input, init);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+      if (body?.action !== "start-test" || !response.ok) return response;
+      window.fetch = send;
+      return Response.json({ ...replay, state: await response.json() });
+    };
+  }, previousReplay);
   await browseAndStartRound(browser, readRound);
+  assert.equal(await browser.evaluate(() => /第 \d+ 题：/.test(document.body.innerText)), false);
   const remaining = await readRound();
   assert.equal(remaining.roundTotal, 1);
   assert.equal(remaining.card.mode, "self-assessment");

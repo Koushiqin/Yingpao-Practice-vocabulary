@@ -170,7 +170,11 @@ test("configured teacher assessments through the study routes", async t => {
     assert.equal(paused.completed, 1);
     assert.equal(paused.todayLearned, 1);
     assert.deepEqual(await progress(id), { [id]: 1 });
+    assert.deepEqual(paused.answerFeedback, {
+      ...ref(first.card), sessionId: first.sessionId, round: 1, position: 1, correct: true,
+    });
     const replay = await round(id, answer);
+    assert.deepEqual(replay.answerFeedback, paused.answerFeedback);
     assert.equal(replay.result.completed, 1);
     assert.equal(replay.result.dueOn, "2026-12-16");
     failNext = false;
@@ -468,12 +472,18 @@ test("configured teacher assessments through the study routes", async t => {
         });
         await db.teacherStudyItemBatch.create({ data: { itemId: item.id, batchId: batch.id } });
         let passedAnswer;
+        let passedFeedback;
         while (state.phase === "test") {
           const passed = state.card.mode === "choice";
           const answer = await prepareAnswer(id, state.card, passed);
+          const expectedFeedback = {
+            ...ref(state.card), sessionId: state.sessionId, round: 1, position: state.position, correct: passed,
+          };
           state = await round(id, answer);
+          assert.deepEqual(state.answerFeedback, expectedFeedback);
           if (passed) {
             passedAnswer = answer;
+            passedFeedback = state.answerFeedback;
             assert.deepEqual(await progress(id), { [first]: 1, [last]: 0, [extra]: 0 });
             assert.equal(state.completed, 0);
           }
@@ -495,6 +505,8 @@ test("configured teacher assessments through the study routes", async t => {
         assert.equal(done.todayLearned, existing ? 0 : 1);
         assert.deepEqual(await progress(id), { [first]: 1, [last]: 1, [extra]: 0 });
         const replay = await round(id, passedAnswer);
+        assert.deepEqual(replay.answerFeedback, passedFeedback);
+        assert.equal(replay.state.round, 2);
         assert.equal(replay.result.completed, 0);
         assert.equal(replay.result.firstLearnedAt, null);
         const saved = await db.wordProgress.findUniqueOrThrow({ where });
