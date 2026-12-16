@@ -56,6 +56,22 @@ npm.cmd run verify:12
 
 本次命令日志位于功能工作树的 `.superpowers/sdd/2026-12-15-teacher-task-assessments/`，文件名前缀为 `task-08-accepted-`。截图位于 `.superpowers/verify-12/2026-12-16T05-50-02-064Z-27616/screenshots/`，两个基路径各 9 张。
 
+### 2026-12-16 二次审查修复候选
+
+本机验收代码提交为 `7cb7158bead415f0fd67148aef3b65b05363c32a`，包含 Task 09–11。浏览器使用本机 Edge。
+
+| 命令 | 结果 |
+| --- | --- |
+| `node --env-file=tests/demo.env --import tsx --test tests/teacher-task-assessments.test.mjs tests/teacher-task-publish.test.mjs tests/teacher-task-upgrade.test.mjs` | 26 项通过，覆盖题型校验、旧题分派、发布与旧库升级 |
+| `node scripts/verify-teacher-assessment-entry.mjs` | 退出 0，根路径和 `/vocabulary` 各有两条 `Passed` 记录，刷新恢复同一分轮组 |
+| `node scripts/verify-teacher-tasks-browser.mjs` | 退出 0，混合组反馈、原答案重放、身份拒绝和失效快照清理、普通冲突与断线后的原题恢复均通过 |
+| `npm.cmd run verify:12` | 8 个阶段全部通过。类型检查、6 项重置测试、两个基路径各 157 项接口回归，以及两个基路径的主流程和 XLSX 浏览器验收均通过 |
+| `npm.cmd run build` | 退出 0，生产构建通过 |
+
+全量回归发现分轮测试把带原题归属的作答响应与纯状态响应直接比较。候选提交分别验证原题归属和轮次状态，并在同一提交上重跑四项本机验收命令。独立审查覆盖 `a878774..d86c4a9`，后续候选变更仅涉及上述测试断言。
+
+最终运行日志位于功能工作树的 `.superpowers/sdd/2026-12-15-teacher-task-assessments/`，四项本机验收日志以 `task-11-candidate-` 开头。截图位于 `.superpowers/verify-12/2026-12-16T07-08-49-658Z-31880/screenshots/`，两个基路径各 9 张。
+
 ## 真实宿主验收
 
 等 Task 02B 留下真实验收记录后，使用其宿主版本、身份和授权契约、同步响应契约及经核对的正式词书版本。约定目标数据库、测试环境和迁移方式后，在验证库内演练。保留经过脱敏的环境、版本及结果记录。
