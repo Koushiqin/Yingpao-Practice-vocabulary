@@ -2,12 +2,14 @@ import type { LearnRound, Prisma } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
 import { buildAssessmentQuestion } from "./assessment-questions";
 import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
-import { countLearnedToday, newLearnItems, recordLearnItemPass, toAnswerResult, validateStudyAnswer } from "./learning";
+import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
 import { shuffle } from "./shuffle";
 import { readDailyLearningPlan } from "./statistics";
 import { isCorrectStudyAnswer } from "./study-rules";
+import { resetReviewAfterTeacherPass } from "./review";
+import { recordTeacherPass } from "./teacher-task-batches";
 
 type Tx = Prisma.TransactionClient;
 
@@ -15,39 +17,49 @@ function conflict(): never {
   throw new LearningError(refreshLearningMessage);
 }
 
-async function membersFor(tx: Tx, { sessionId, round }: LearnRound) {
-  const members = await tx.learnRoundMember.findMany({
+function membersFor(tx: Tx, { sessionId, round }: LearnRound) {
+  return tx.learnRoundMember.findMany({
     where: { sessionId, round },
     orderBy: { position: "asc" },
     include: {
       item: { select: {
         skipped: true, wordId: true, word: { select: { spelling: true } },
         assessments: { include: {
+          batches: { select: { batchId: true } },
           questions: { where: { sessionId, round }, include: { question: { include: { submission: true } } } },
         } },
       } },
       question: { include: { submission: true } },
     },
   });
-  // Task 01 has at most one assessment per word. Task 02 expands the test order.
-  return members.map(member => {
-    const assessment = member.item.assessments[0];
-    const entry = assessment?.questions[0];
-    return entry ? {
-      ...member, assessment, question: entry.question, questionId: entry.questionId, testPosition: entry.position,
-    } : { ...member, assessment };
-  });
 }
 
 type RoundMember = Awaited<ReturnType<typeof membersFor>>[number];
+type Assessment = RoundMember["item"]["assessments"][number];
+type TestEntry = {
+  itemId: string;
+  item: RoundMember["item"];
+  position: number;
+  questionId: string | null;
+  question: RoundMember["question"];
+  assessment: Assessment | null;
+};
 
 function testOrder(members: RoundMember[]) {
-  return members.filter(member => !member.item.skipped && member.testPosition !== null)
-    .sort((a, b) => (a.testPosition ?? 0) - (b.testPosition ?? 0));
+  return members.filter(({ item }) => !item.skipped).flatMap((member): TestEntry[] => {
+    const { item, itemId, testPosition, questionId, question } = member;
+    if (item.assessments.length) {
+      return item.assessments.flatMap(assessment => assessment.questions.map(entry => ({
+        item, itemId, assessment, position: entry.position, questionId: entry.questionId, question: entry.question,
+      })));
+    }
+    return testPosition === null ? [] : [{ item, itemId, position: testPosition, questionId, question, assessment: null }];
+  }).sort((a, b) => a.position - b.position);
 }
 
 function wrongMembers(members: RoundMember[]) {
-  return testOrder(members).filter(member => member.question?.submission?.correct === false);
+  const wrong = testOrder(members).filter(entry => entry.question?.submission?.correct === false);
+  return [...Map.groupBy(wrong, entry => entry.itemId).values()].map(([first]) => first);
 }
 
 async function progressCounts(tx: Tx, sessionId: string) {
@@ -117,9 +129,6 @@ async function createRoundGroup(tx: Tx, userId: string, now: Date, autonomous = 
   const { learnCapacity } = await readStudyCapacities(userId, tx);
   const items = await newLearnItems(tx, userId, now, learnCapacity, autonomous ? "autonomous" : undefined);
   if (!items.length) return null;
-  if (items.some(item => Array.isArray(item.assessments?.create) && item.assessments.create.length > 1)) {
-    throw new LearningError("这组词包含多项考核，暂时无法开始学习。");
-  }
   const session = await tx.studySession.create({
     data: { userId, kind: "LEARN", items: { create: items } },
     include: { items: { orderBy: { position: "asc" }, select: { id: true } } },
@@ -152,12 +161,16 @@ function updateRound(tx: Tx, round: LearnRound, changes: Prisma.LearnRoundUpdate
 async function startTest(tx: Tx, userId: string, round: LearnRound, members: RoundMember[]) {
   const available = members.filter(({ item }) => !item.skipped);
   if (round.phase !== "study" || !available.length || available.some(({ visited }) => !visited)) return conflict();
-  const order = shuffle(available);
-  const words = await tx.word.findMany({ where: { id: { in: order.map(member => member.item.wordId) } } });
+  const order = shuffle(available.flatMap(member => {
+    const assessments: Array<Assessment | null> = member.item.assessments.length
+      ? member.item.assessments.filter(assessment => !assessment.passedAt) : [null];
+    return assessments.map(assessment => ({ member, assessment }));
+  }));
+  const words = await tx.word.findMany({ where: { id: { in: available.map(member => member.item.wordId) } } });
   const byId = new Map(words.map(word => [word.id, word]));
-  for (const [testPosition, member] of order.entries()) {
+  for (const [testPosition, { member, assessment }] of order.entries()) {
     const word = byId.get(member.item.wordId)!;
-    const methods = normalizeAssessmentMethods(member.assessment?.methods ?? undefined);
+    const methods = normalizeAssessmentMethods(assessment?.methods ?? undefined);
     const build = methods && await buildAssessmentQuestion(tx, userId, word, methods[0]);
     if (build?.kind === "unavailable") throw new LearningError("暂时无法出题，请稍后继续。");
     const question = await tx.studyQuestion.create({
@@ -166,10 +179,10 @@ async function startTest(tx: Tx, userId: string, round: LearnRound, members: Rou
         ...(build?.data ?? { options: await questionOptions(tx, userId, word), ...questionContent(word) }),
       },
     });
-    if (member.assessment) {
+    if (assessment) {
       await tx.learnRoundQuestion.create({ data: {
         sessionId: round.sessionId, round: round.round, position: testPosition,
-        assessmentId: member.assessment.id, questionId: question.id,
+        assessmentId: assessment.id, questionId: question.id,
       } });
       continue;
     }
@@ -236,7 +249,10 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   const question = await tx.studyQuestion.findFirst({
     where: { id: input.questionId, submissionId: input.submissionId, item: { session: { userId, kind: "LEARN" } } },
     include: {
-      item: { include: { session: { include: { roundState: true } }, word: { select: { meaningVersion: true } } } },
+      item: { include: {
+        session: { include: { roundState: true } }, word: { select: { meaningVersion: true } },
+        _count: { select: { teacherBatches: true } },
+      } },
       submission: true,
     },
   });
@@ -259,7 +275,8 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     return conflict();
   }
   const members = await membersFor(tx, round);
-  const current = testOrder(members).find(member => !member.question?.submission);
+  const order = testOrder(members);
+  const current = order.find(entry => !entry.question?.submission);
   if (current?.questionId !== question.id) return conflict();
 
   if (input.action === "reveal") {
@@ -272,12 +289,25 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
 
   validateStudyAnswer(input, options, question.revealedAt);
   const correct = isCorrectStudyAnswer(input, question.meaning);
-  const progress = correct ? await recordLearnItemPass(tx, userId, item, now) : null;
-  if (correct && current.assessment) {
-    await tx.studyAssessment.update({ where: { id: current.assessment.id }, data: { passedAt: now } });
+  let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
+  if (correct) {
+    const assessment = current.assessment;
+    if (assessment) {
+      await tx.studyAssessment.update({ where: { id: assessment.id }, data: { passedAt: now } });
+      await recordTeacherPass(tx, {
+        itemId: item.id, userId, answeredAt: now, batchIds: assessment.batches.map(({ batchId }) => batchId),
+      });
+      if (current.item.assessments.every(entry => entry.id === assessment.id || entry.passedAt)) {
+        await resetReviewAfterTeacherPass(tx, userId, item.wordId, now);
+        progress = await tx.wordProgress.findUniqueOrThrow({ where: { userId_wordId: { userId, wordId: item.wordId } } });
+      }
+    } else {
+      progress = item._count.teacherBatches ? await recordLearnItemPass(tx, userId, item, now)
+        : await recordNewWordPass(tx, userId, item.wordId, now);
+    }
+    if (progress) await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
   }
-  if (correct) await tx.studyItem.update({ where: { id: item.id }, data: { completed: true } });
-  const hasNext = testOrder(members).some(member => member.questionId !== question.id && !member.question?.submission);
+  const hasNext = order.some(entry => entry.questionId !== question.id && !entry.question?.submission);
   const phase = hasNext ? "test" : !correct || wrongMembers(members).length ? "mistakes" : "complete";
   const { completed } = await progressCounts(tx, round.sessionId);
   await tx.studySubmission.create({

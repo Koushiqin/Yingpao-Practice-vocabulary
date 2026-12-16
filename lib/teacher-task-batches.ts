@@ -74,10 +74,14 @@ export async function recordTeacherPass(tx: Prisma.TransactionClient, input: {
   itemId: string;
   userId: string;
   answeredAt: Date;
+  batchIds?: readonly string[];
 }): Promise<boolean> {
-  const { itemId, userId, answeredAt } = input;
+  const { itemId, userId, answeredAt, batchIds } = input;
   const links = await tx.teacherStudyItemBatch.findMany({
-    where: { itemId, batch: { userId }, item: { session: { userId, kind: "LEARN" } } },
+    where: {
+      itemId, batch: { userId }, item: { session: { userId, kind: "LEARN" } },
+      ...(batchIds && { batchId: { in: [...batchIds] } }),
+    },
     select: { batchId: true, batch: { select: { taskId: true } }, item: { select: { wordId: true } } },
   });
   for (const { batchId, batch: { taskId }, item: { wordId } } of links) {

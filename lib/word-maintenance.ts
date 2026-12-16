@@ -55,22 +55,40 @@ export function editCustomMeaning(userId: string, wordId: string, change: string
         submission: null,
         item: { wordId, completed: false, skipped: false, session: { userId, active: true } },
       },
-      select: { itemId: true, options: true, roundMember: { select: { sessionId: true, round: true } } },
+      select: {
+        itemId: true, options: true, roundMember: { select: { sessionId: true, round: true } },
+        roundQuestion: { select: { id: true, sessionId: true, assessment: { select: { methods: true } } } },
+      },
     });
-    for (const { itemId, options, roundMember } of pendingQuestions) {
+    const changedRounds = new Set<string>();
+    for (const { itemId, options, roundMember, roundQuestion } of pendingQuestions) {
       const selfAssessment = readOptions(options).length === 0;
-      if (roundMember) {
+      if (roundQuestion || roundMember) {
+        const nextOptions = selfAssessment ? [] : await questionOptions(tx, userId, updatedWord);
+        if (roundQuestion?.assessment.methods && !selfAssessment && !nextOptions.length) {
+          throw new LearningError("暂时无法按原考核方式重新出题，请稍后继续。");
+        }
         const question = await tx.studyQuestion.create({
-          data: { itemId, ...questionContent(updatedWord), options: selfAssessment ? [] : await questionOptions(tx, userId, updatedWord) },
+          data: { itemId, ...questionContent(updatedWord), options: nextOptions },
         });
-        const { sessionId, round } = roundMember;
-        await tx.learnRoundMember.update({
-          where: { sessionId_round_itemId: { sessionId, round, itemId } }, data: { questionId: question.id },
-        });
-        await tx.learnRound.update({ where: { sessionId }, data: { revision: { increment: 1 } } });
+        if (roundQuestion) {
+          await tx.learnRoundQuestion.update({ where: { id: roundQuestion.id }, data: { questionId: question.id } });
+          changedRounds.add(roundQuestion.sessionId);
+        } else if (roundMember) {
+          const { sessionId, round } = roundMember;
+          await tx.learnRoundMember.update({
+            where: { sessionId_round_itemId: { sessionId, round, itemId } }, data: { questionId: question.id },
+          });
+          changedRounds.add(sessionId);
+        }
       } else if (selfAssessment) {
         await tx.studyQuestion.create({ data: { itemId, ...questionContent(updatedWord), options: [] } });
       }
+    }
+    if (changedRounds.size) {
+      await tx.learnRound.updateMany({
+        where: { sessionId: { in: [...changedRounds] } }, data: { revision: { increment: 1 } },
+      });
     }
     return result;
   });

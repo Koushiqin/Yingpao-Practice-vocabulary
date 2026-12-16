@@ -19,12 +19,15 @@ test("configured teacher assessments through the study routes", async t => {
   const { POST: publishRoute } = await import("../app/api/host/teacher-tasks/route.ts");
   const { POST: rounds } = await import("../app/api/learn/rounds/route.ts");
   const { POST: legacy } = await import("../app/api/learn/route.ts");
+  const settings = await import("../app/api/sessions/route.ts");
+  const books = await import("../app/api/books/route.ts");
+  const wordRoute = await import("../app/api/words/route.ts");
   const { withHostTeacherTaskAuthorizer } = await import("../lib/host-teacher-tasks.ts");
   const { requireStudent, withHostStudentResolver } = await import("../lib/student-identity.ts");
   const { listStudentTeacherTasks } = await import("../lib/teacher-tasks.ts");
   const now = new Date("2026-12-15T01:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
-  const words = Array.from({ length: 5 }, (_, i) => ({ id: "word-" + i, spelling: "word-" + i, meaning: "meaning-" + i }));
+  const words = Array.from({ length: 9 }, (_, i) => ({ id: "word-" + i, spelling: "word-" + i, meaning: "meaning-" + i }));
   await db.word.createMany({ data: words });
   await db.book.create({ data: {
     id: "test-book", kind: "SYSTEM", title: "Test book",
@@ -34,23 +37,42 @@ test("configured teacher assessments through the study routes", async t => {
     } },
   } });
 
-  async function post(route, body, status = 200) {
-    const response = await route(new Request("http://localhost", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  async function post(route, body, status = 200, method = "POST", path = "/") {
+    const response = await route(new Request("http://localhost" + path, {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     }));
     const result = await response.json();
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
   const as = (id, work) => withHostStudentResolver(async () => ({ hostStudentId: id }), work);
-  const publish = (id, method, taskId = id) => withHostTeacherTaskAuthorizer(async () => true, () =>
-    post(publishRoute, { taskId, studentIds: [id], assessmentMethods: method === undefined ? undefined : [method],
+  const publish = (id, method, taskId = id, edits = {}) => withHostTeacherTaskAuthorizer(async () => true, () =>
+    post(publishRoute, { taskId, studentIds: [id], assessmentMethods: typeof method === "string" ? [method] : method,
       bookId: "test-book", version: "v1", startPosition: 1, wordCount: 1, plannedDays: 1,
-      startDay: "2026-12-15", publishedAt: "2026-12-14T12:00:00Z" }));
+      startDay: "2026-12-15", publishedAt: "2026-12-14T12:00:00Z", ...edits }));
   const round = (id, body = { action: "resume" }, status) => as(id, () => post(rounds, body, status));
   const startTest = (id, { sessionId, round: number, revision }) =>
     round(id, { action: "start-test", sessionId, round: number, revision });
-  const tasks = id => as(id, async () => listStudentTeacherTasks((await requireStudent()).userId, now));
+  const tasks = id => as(id, async () => listStudentTeacherTasks((await requireStudent()).userId, new Date()));
+  const progress = async id => Object.fromEntries((await tasks(id)).map(task => [task.taskId, task.passedCount]));
+  const user = async id => (await as(id, requireStudent)).userId;
+  const cursor = ({ sessionId, round, revision }) => ({ sessionId, round, revision });
+  const ref = ({ questionId, submissionId }) => ({ questionId, submissionId });
+  async function start(id, study = undefined) {
+    study ??= await round(id);
+    while (study.nextItemId) {
+      study = await round(id, { action: "visit", ...cursor(study), itemId: study.nextItemId });
+    }
+    return startTest(id, study);
+  }
+  async function prepareAnswer(id, card, passed = true) {
+    if (card.mode === "self-assessment") {
+      await round(id, { action: "reveal", ...ref(card) });
+      return { action: "self-assess", passed, ...ref(card) };
+    }
+    const meaning = words.find(word => word.id === card.wordId).meaning;
+    return { action: "answer", answer: passed ? meaning : card.options.find(option => option !== meaning), ...ref(card) };
+  }
 
   await t.test("choice and self-assessment are honored and complete the task", async () => {
     for (const method of ["self-assessment", "choice"]) {
@@ -84,13 +106,151 @@ test("configured teacher assessments through the study routes", async t => {
     assert.equal((await round("race")).sessionId, state.sessionId);
   });
 
-  await t.test("overlapping configurations do not open a partial group", async () => {
-    await publish("mixed", "choice");
-    await publish("mixed", "self-assessment", "mixed-other");
-    await round("mixed", { action: "resume" }, 409);
-    assert.ok((await tasks("mixed")).every(task => task.todayBatch === null && task.passedCount === 0));
-    const { userId } = await as("mixed", requireStudent);
-    assert.equal(await db.studySession.count({ where: { userId } }), 0);
-    assert.equal(await db.wordProgress.count({ where: { userId } }), 0);
+  await t.test("equal configurations share a question and a mixed group counts unique words", async () => {
+    const id = "mixed";
+    await publish(id, ["choice", "self-assessment"], "mixed-a");
+    await publish(id, ["self-assessment", "choice", "choice"], "mixed-equal");
+    await publish(id, "self-assessment", "mixed-other");
+    await publish(id, undefined, "mixed-old");
+    await as(id, () => post(books.POST, { action: "set-enabled", bookId: "test-book", enabled: true }));
+    await as(id, () => post(settings.POST, { action: "daily-goal", goal: 1 }));
+    const study = await round(id);
+    assert.equal(study.total, 2);
+    let state = await start(id, study);
+    assert.equal(state.roundTotal, 4);
+    const visited = new Set();
+    while (state.phase === "test") {
+      assert.ok(!visited.has(state.card.submissionId));
+      visited.add(state.card.submissionId);
+      state = await round(id, await prepareAnswer(id, state.card));
+      const counts = await progress(id);
+      assert.equal(counts["mixed-a"], counts["mixed-equal"]);
+    }
+    assert.equal(visited.size, 4);
+    assert.equal(state.completed, 2);
+    assert.equal(state.dailyPlan.autonomousPassed, 1);
+    assert.deepEqual(await progress(id), { "mixed-a": 1, "mixed-equal": 1, "mixed-other": 1, "mixed-old": 1 });
+  });
+
+  await t.test("eight study words create nine questions and two misses share one review card", async () => {
+    const id = "nine";
+    await publish(id, "choice", "nine-a", { wordCount: 8 });
+    await publish(id, "self-assessment", "nine-b");
+    let state = await start(id);
+    assert.equal(state.total, 8);
+    assert.equal(state.roundTotal, 9);
+    while (state.phase === "test") {
+      state = await round(id, await prepareAnswer(id, state.card, state.card.wordId !== "word-0"));
+    }
+    assert.equal(state.phase, "mistakes");
+    assert.deepEqual(state.mistakes.map(card => card.wordId), ["word-0"]);
+    assert.equal(state.completed, 7);
+    state = await start(id, await round(id, { action: "continue", ...cursor(state) }));
+    assert.equal(state.roundTotal, 2);
+  });
+
+  await t.test("partial passes settle only their own tasks and finish the word on the next Shanghai day", async () => {
+    for (const existing of [false, true]) {
+      const id = "across-day-" + existing;
+      const first = "first-" + id;
+      const last = "last-" + id;
+      const before = new Date("2026-12-15T15:59:59Z");
+      const after = new Date("2026-12-15T16:00:01Z");
+      const original = new Date("2026-12-10T01:00:00Z");
+      t.mock.timers.setTime(before.getTime());
+      try {
+        await publish(id, "choice", first);
+        await publish(id, "self-assessment", last);
+        const userId = await user(id);
+        const where = { userId_wordId: { userId, wordId: "word-0" } };
+        if (existing) await db.wordProgress.create({ data: {
+          ...where.userId_wordId, firstLearnedAt: original, dueOn: "2026-12-15", stage: 2,
+        } });
+        let state = await start(id);
+        const extra = "unbound-" + id;
+        await publish(id, "choice", extra);
+        const batch = await db.teacherTaskBatch.create({ data: {
+          userId, taskId: extra, day: "2026-12-15", words: { create: { wordId: "word-0", position: 1 } },
+        } });
+        const item = await db.studyItem.findUniqueOrThrow({
+          where: { sessionId_wordId: { sessionId: state.sessionId, wordId: "word-0" } },
+        });
+        await db.teacherStudyItemBatch.create({ data: { itemId: item.id, batchId: batch.id } });
+        let passedAnswer;
+        while (state.phase === "test") {
+          const passed = state.card.mode === "choice";
+          const answer = await prepareAnswer(id, state.card, passed);
+          state = await round(id, answer);
+          if (passed) {
+            passedAnswer = answer;
+            assert.deepEqual(await progress(id), { [first]: 1, [last]: 0, [extra]: 0 });
+            assert.equal(state.completed, 0);
+          }
+        }
+        assert.deepEqual(await progress(id), { [first]: 1, [last]: 0, [extra]: 0 });
+        assert.equal(state.completed, 0);
+        assert.equal(state.todayLearned, 0);
+        assert.equal((await db.wordProgress.findUnique({ where }))?.dueOn, existing ? "2026-12-15" : undefined);
+        t.mock.timers.setTime(after.getTime());
+        state = await start(id, await round(id, { action: "continue", ...cursor(state) }));
+        assert.equal(state.roundTotal, 1);
+        assert.equal(state.card.mode, "self-assessment");
+        const answer = await prepareAnswer(id, state.card);
+        const results = await Promise.all([round(id, answer), round(id, answer)]);
+        assert.deepEqual(results.map(result => result.phase).sort(), ["complete", "replayed-answer"]);
+        const done = results.find(result => result.phase === "complete");
+        const expectedFirst = existing ? original : after;
+        assert.equal(done.completed, 1);
+        assert.equal(done.todayLearned, existing ? 0 : 1);
+        assert.deepEqual(await progress(id), { [first]: 1, [last]: 1, [extra]: 0 });
+        const replay = await round(id, passedAnswer);
+        assert.equal(replay.result.completed, 0);
+        assert.equal(replay.result.firstLearnedAt, null);
+        const saved = await db.wordProgress.findUniqueOrThrow({ where });
+        assert.deepEqual(saved.firstLearnedAt, expectedFirst);
+        assert.equal(saved.dueOn, "2026-12-17");
+        assert.equal((await round(id, answer)).result.firstLearnedAt, expectedFirst.toISOString());
+      } finally {
+        t.mock.timers.setTime(now.getTime());
+      }
+    }
+  });
+
+  await t.test("editing pending questions preserves completed assessments and removing an autonomous source preserves teacher work", async () => {
+    const id = "maintain";
+    const { id: bookId } = await as(id, () => post(books.POST, { action: "create", title: "Edits" }, 201));
+    const add = spelling => as(id, () => post(books.POST, {
+      action: "add-word", bookId, spelling, meaning: spelling,
+    }, 201));
+    const target = await add("before-edit");
+    await add("distractor");
+    await as(id, () => post(books.POST, { action: "set-enabled", bookId, enabled: true }));
+    await db.teacherBookVersion.update({ where: { bookId_version: { bookId: "test-book", version: "v1" } },
+      data: { words: { create: { wordId: target.id, position: 10 } } } });
+    await publish(id, "choice", "maintain-a", { startPosition: 10 });
+    await publish(id, "self-assessment", "maintain-b", { startPosition: 10 });
+    await publish(id, undefined, "maintain-old", { startPosition: 10 });
+    let state = await start(id);
+    const answerFor = async (card, meaning) => {
+      if (card.mode === "choice") return { ...ref(card), action: "answer", answer: meaning };
+      assert.equal((await round(id, { ...ref(card), action: "reveal" })).card.meaning, meaning);
+      return { ...ref(card), action: "self-assess", passed: true };
+    };
+    const first = await answerFor(state.card, "before-edit");
+    state = await round(id, first);
+    const stale = await answerFor(state.card, "before-edit");
+    const firstProgress = await progress(id);
+    assert.equal(Object.values(firstProgress).reduce((sum, count) => sum + count, 0), 1);
+    await as(id, () => post(wordRoute.PATCH, { wordId: target.id, meaning: "after-edit" }, 200, "PATCH"));
+    await round(id, stale, 409);
+    state = await round(id);
+    assert.notEqual(state.card.questionId, stale.questionId);
+    assert.equal((await round(id, first)).result.meaning, "before-edit");
+    assert.deepEqual(await progress(id), firstProgress);
+    await as(id, () => post(books.DELETE, undefined, 200, "DELETE", "/?id=" + bookId + "&wordId=" + target.id));
+    assert.equal((await round(id)).card.questionId, state.card.questionId);
+    while (state.phase === "test") state = await round(id, await answerFor(state.card, "after-edit"));
+    assert.equal(state.completed, 1);
+    assert.ok(Object.values(await progress(id)).every(count => count === 1));
   });
 });
