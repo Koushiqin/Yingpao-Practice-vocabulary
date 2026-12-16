@@ -28,13 +28,15 @@ test("configured teacher assessments through the study routes", async t => {
   const { listStudentTeacherTasks } = await import("../lib/teacher-tasks.ts");
   const now = new Date("2026-12-15T01:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
-  const words = Array.from({ length: 9 }, (_, i) => ({ id: "word-" + i, spelling: "word-" + i, meaning: "meaning-" + i }));
+  const words = Array.from({ length: 9 }, (_, i) => ({ id: "word-" + i, spelling: "word-" + i, meaning: "释义-" + i }));
   await db.word.createMany({ data: words });
   await db.book.create({ data: {
     id: "test-book", kind: "SYSTEM", title: "Test book",
     members: { createMany: { data: words.map(({ id: wordId }) => ({ wordId })) } },
     teacherVersions: { create: { version: "v1", bookTitle: "Test book",
-      words: { createMany: { data: words.map(({ id: wordId }, i) => ({ wordId, position: i + 1 })) } },
+      words: { createMany: { data: words.map(({ id: wordId, meaning }, i) => ({
+        wordId, position: i + 1, choiceOptions: [words[(i + 1) % words.length].meaning, meaning], choiceAnswer: meaning,
+      })) } },
     } },
   } });
 
@@ -117,6 +119,95 @@ test("configured teacher assessments through the study routes", async t => {
     return { action: "answer", answer: passed ? meaning : card.options.find(option => option !== meaning), ...ref(card) };
   }
 
+  await t.test("fixed choices isolate task material by book and version", async () => {
+    const bank = { id: "fixed-bank", spelling: "bank", meaning: "通用释义" };
+    await db.word.create({ data: bank });
+    const sources = [
+      { bookId: "book-a", version: "v1", options: ["河岸", "银行"], answer: "银行" },
+      { bookId: "book-a", version: "v2", options: ["河岸", "仓库"], answer: "河岸" },
+      { bookId: "book-b", version: "v1", options: ["山谷", "河岸"], answer: "河岸" },
+    ];
+    for (const { bookId } of [sources[0], sources[2]]) {
+      await db.book.create({ data: { id: bookId, kind: "SYSTEM", title: bookId } });
+    }
+    for (const { bookId, version, options, answer } of sources) {
+      await db.teacherBookVersion.create({ data: { bookId, version, bookTitle: bookId,
+        words: { create: { wordId: bank.id, position: 1, choiceOptions: options, choiceAnswer: answer } } } });
+    }
+    for (const alternative of sources.slice(1)) {
+      const id = "fixed-" + alternative.bookId + "-" + alternative.version;
+      const first = id + "-first";
+      const second = id + "-second";
+      await publish(id, "choice", first, { bookId: sources[0].bookId, version: sources[0].version });
+      await publish(id, "choice", second, { bookId: alternative.bookId, version: alternative.version });
+      let state = await start(id);
+      assert.equal(state.roundTotal, 2);
+      assert.equal(state.total, 1);
+      const bankFirst = state.card.options.includes("银行");
+      const ordered = bankFirst ? [sources[0], alternative] : [alternative, sources[0]];
+      for (const [index, source] of ordered.entries()) {
+        assert.equal(state.card.mode, "choice");
+        assert.deepEqual(state.card.options, source.options);
+        assert.deepEqual((await round(id)).card, state.card);
+        state = await round(id, { action: "answer", ...ref(state.card), answer: source.answer });
+        assert.equal(state.answerFeedback.correct, true);
+        assert.equal(state.completed, index);
+        assert.deepEqual(await progress(id), index ? { [first]: 1, [second]: 1 }
+          : { [first]: Number(bankFirst), [second]: Number(!bankFirst) });
+      }
+    }
+  });
+
+  await t.test("invalid fixed options take the configured alternative or self-assessment fallback", async t => {
+    t.mock.method(Math, "random", () => 0.75);
+    for (const [i, options, answer] of [
+      [0, ["河岸", "银行"], "山谷"],
+      [1, ["银行", " 银行 "], "银行"],
+      [2, ["银行"], "银行"],
+    ]) {
+      const version = "invalid-fixed-" + i;
+      await db.teacherBookVersion.create({ data: { bookId: "test-book", version, bookTitle: version,
+        words: { create: { wordId: words[0].id, position: 1, choiceOptions: options, choiceAnswer: answer } } } });
+      for (const withAlternative of [true, false]) {
+        const id = version + "-" + withAlternative;
+        await publish(id, withAlternative ? ["choice", "self-assessment"] : "choice", id, { version });
+        const state = await start(id);
+        assert.equal(state.card.mode, "self-assessment");
+        const { assessmentFallback } = await db.studyQuestion.findUniqueOrThrow({
+          where: { id: state.card.questionId }, select: { assessmentFallback: true },
+        });
+        assert.equal(assessmentFallback, !withAlternative);
+        const done = await round(id, await prepareAnswer(id, state.card));
+        assert.equal(done.phase, "complete");
+        assert.deepEqual(await progress(id), { [id]: 1 });
+      }
+    }
+  });
+
+  await t.test("a fixed question retains its options and correct answer after a word edit", async () => {
+    const id = "fixed-edit";
+    const { id: bookId } = await as(id, () => post(books.POST, { action: "create", title: "固定选项" }, 201));
+    const word = await as(id, () => post(books.POST, {
+      action: "add-word", bookId, spelling: "bank-fixed", meaning: "旧释义",
+    }, 201));
+    const source = { bookId: "test-book", version: id };
+    await db.teacherBookVersion.create({ data: { ...source, bookTitle: id,
+      words: { create: { wordId: word.id, position: 1, choiceOptions: ["河岸", "银行"], choiceAnswer: "银行" } } } });
+    await publish(id, "choice", id, source);
+    const before = await start(id);
+    assert.deepEqual(before.card.options, ["河岸", "银行"]);
+    await as(id, () => post(wordRoute.PATCH, { wordId: word.id, meaning: "新释义" }, 200, "PATCH"));
+    await db.teacherBookVersionWord.update({ where: { bookId_version_wordId: { ...source, wordId: word.id } },
+      data: { choiceOptions: ["银行", "河岸"], choiceAnswer: "河岸" } });
+    assert.deepEqual((await round(id)).card, before.card);
+    await round(id, { action: "answer", ...ref(before.card), answer: "新释义" }, 400);
+    const answer = { action: "answer", ...ref(before.card), answer: "银行" };
+    const done = await round(id, answer);
+    assert.equal(done.phase, "complete");
+    assert.equal(done.answerFeedback.correct, true);
+    assert.equal((await round(id, answer)).result.meaning, "银行");
+  });
+
   function faultTransactions(t, fault, afterCommit = () => {}) {
     const transaction = db.$transaction.bind(db);
     t.after(() => { db.$transaction = transaction; });
@@ -125,7 +216,7 @@ test("configured teacher assessments through the study routes", async t => {
       let saved = false;
       const result = await transaction(tx => work(new Proxy(tx, {
         get(client, key) {
-          if (!["word", "studyQuestion", "learnRoundQuestion"].includes(key)) return client[key];
+          if (!["word", "studyQuestion", "learnRoundQuestion", "teacherBookVersionWord"].includes(key)) return client[key];
           const delegate = client[key];
           return new Proxy(delegate, {
             get(model, operation) {
@@ -276,7 +367,7 @@ test("configured teacher assessments through the study routes", async t => {
     let failFallback = true;
     let normalSelfAttempts = 0;
     faultTransactions(t, (model, operation, args) => {
-      if (model === "word" && operation === "findMany" && args?.where?.meaningEn && failChoice) {
+      if (model === "teacherBookVersionWord" && operation === "findUnique" && failChoice) {
         failChoice = false;
         throw temporary();
       }
@@ -454,15 +545,15 @@ test("configured teacher assessments through the study routes", async t => {
         assert.deepEqual((await round(method)).card, test.card);
         const answer = { action: "self-assess", passed: true, ...ref };
         await round(method, answer, 409);
-        assert.equal((await round(method, { action: "reveal", ...ref })).card.meaning, "meaning-0");
+        assert.equal((await round(method, { action: "reveal", ...ref })).card.meaning, words[0].meaning);
         assert.equal((await tasks(method))[0].passedCount, 0);
         const submitted = await round(method, answer);
         assert.equal(submitted.phase, "complete");
         assert.deepEqual((await round(method, answer)).answerFeedback, submitted.answerFeedback);
         await round(method, { action: "answer", answer: "true", ...ref }, 409);
       } else {
-        assert.ok(test.card.options.includes("meaning-0"));
-        assert.equal((await round(method, { action: "answer", answer: "meaning-0", ...ref })).phase, "complete");
+        assert.deepEqual(test.card.options, [words[1].meaning, words[0].meaning]);
+        assert.equal((await round(method, { action: "answer", answer: words[0].meaning, ...ref })).phase, "complete");
       }
       assert.equal((await tasks(method))[0].passedCount, 1);
     }
@@ -763,6 +854,7 @@ test("configured teacher assessments through the study routes", async t => {
     await db.teacherBookVersion.update({ where: { bookId_version: { bookId: "test-book", version: "v1" } },
       data: { words: { create: { wordId: target.id, position: 10 } } } });
     await publish(id, "choice", "maintain-a", { startPosition: 10 });
+    await db.teacherTask.update({ where: { id: "maintain-a" }, data: { choicePolicy: "dynamic" } });
     await publish(id, "self-assessment", "maintain-b", { startPosition: 10 });
     await publish(id, undefined, "maintain-old", { startPosition: 10 });
     let state = await start(id);

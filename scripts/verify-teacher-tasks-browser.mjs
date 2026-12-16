@@ -81,8 +81,9 @@ async function prepare({ workspace, database }) {
       db.prepare('INSERT INTO "Word" ("id", "spelling", "meaning", "meaningZh") VALUES (?, ?, ?, ?)')
         .run(word.id, word.spelling, word.meaning, word.meaning);
       db.prepare('INSERT INTO "BookWord" VALUES (?, ?)').run(task.bookId, word.id);
-      db.prepare('INSERT INTO "TeacherBookVersionWord" ("bookId", "version", "position", "wordId") VALUES (?, ?, ?, ?)')
-        .run(task.bookId, task.version, index + 1, word.id);
+      const options = [vocabulary[1 - index].meaning, word.meaning];
+      db.prepare(`INSERT INTO "TeacherBookVersionWord" ("bookId", "version", "position", "wordId", "choiceOptions", "choiceAnswer")
+        VALUES (?, ?, ?, ?, ?, ?)`).run(task.bookId, task.version, index + 1, word.id, JSON.stringify(options), word.meaning);
     }
   } finally {
     db.close();

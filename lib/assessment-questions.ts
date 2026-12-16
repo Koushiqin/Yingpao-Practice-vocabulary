@@ -1,5 +1,6 @@
 import { Prisma, type StudyQuestion } from "@prisma/client";
 import { isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
+import { readFixedChoice, type AssessmentBuildContext } from "./assessment-materials";
 import type { RoundTestCard } from "./learn-rounds-contract";
 import type { AnswerInput, QuestionRef } from "./learning-contract";
 import { validateStudyAnswer } from "./learning";
@@ -16,7 +17,7 @@ export type RoundCardIdentity = QuestionRef & Pick<RoundTestCard, "wordId" | "sp
 export type AssessmentQuestionSnapshot = Pick<StudyQuestion, "assessmentMethod" | "options" | "revealedAt" | "meaning" | "explanation">;
 
 export type AssessmentQuestionHandler = {
-  build(tx: Prisma.TransactionClient, userId: string, word: AssessmentWord): Promise<AssessmentQuestionBuild>;
+  build(tx: Prisma.TransactionClient, userId: string, word: AssessmentWord, context?: AssessmentBuildContext): Promise<AssessmentQuestionBuild>;
   card(ref: RoundCardIdentity, question: AssessmentQuestionSnapshot): RoundTestCard;
   validateReveal(question: AssessmentQuestionSnapshot): void;
   judge(input: AnswerInput, question: AssessmentQuestionSnapshot): boolean;
@@ -48,7 +49,14 @@ function requireChoiceAnswer(): never {
 
 const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
   choice: {
-    build: (tx, userId, word) => buildQuestion(word, () => questionOptions(tx, userId, word)),
+    async build(tx, userId, word, context) {
+      if (context?.choicePolicy !== "fixed") return buildQuestion(word, () => questionOptions(tx, userId, word));
+      const fixed = context.source && await readFixedChoice(tx, context.source, word.id);
+      if (!fixed) return { kind: "unavailable" };
+      return { kind: "ready", data: {
+        ...questionContent(word), meaning: fixed.answer, options: fixed.options, assessmentFixedChoice: true,
+      } };
+    },
     card: (ref, question) => ({ ...ref, mode: "choice", options: readOptions(question.options) }),
     validateReveal: requireChoiceAnswer,
     judge(input, question) {
@@ -84,9 +92,9 @@ export function storedAssessmentQuestionHandler(question: AssessmentQuestionSnap
 }
 
 export function buildAssessmentQuestion(
-  tx: Prisma.TransactionClient, userId: string, word: AssessmentWord, method: AssessmentMethod,
+  tx: Prisma.TransactionClient, userId: string, word: AssessmentWord, method: AssessmentMethod, context?: AssessmentBuildContext,
 ): Promise<AssessmentQuestionBuild> {
-  return assessmentQuestionHandler(method).build(tx, userId, word);
+  return assessmentQuestionHandler(method).build(tx, userId, word, context);
 }
 
 const temporaryDatabaseCodes = new Set(["P1001", "P1002", "P1008", "P1017", "P2024", "P2028", "P2034", "P2037"]);

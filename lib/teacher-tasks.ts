@@ -83,6 +83,7 @@ export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId
     for (const studentId of studentIds) recipients.push(await resolveOrCreateStudent(tx, studentId));
     await tx.teacherTask.create({ data: {
       id: taskId, bookId, version, startPosition, wordCount, startDay, plannedDays, deadline, publishedAt, assessmentMethods,
+      choicePolicy: assessmentMethods?.includes("choice") ? "fixed" : "dynamic",
       words: { createMany: { data: wordIds.map((wordId, offset) => ({ wordId, position: startPosition + offset })) } },
       recipients: { createMany: { data: recipients } },
     } });

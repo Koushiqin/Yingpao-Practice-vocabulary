@@ -352,9 +352,10 @@ async function generatePendingQuestion(userId: string, pending: PendingQuestion,
         const method = exhausted ? "self-assessment" : order[index];
         if (!isAssessmentMethod(method)) return conflict();
         attempt = { entry, exhausted };
-        const { item } = entry.assessment;
+        const { item, choicePolicy, materialBookId, materialVersion } = entry.assessment;
         const word = await tx.word.findUniqueOrThrow({ where: { id: item.wordId } });
-        const build = await buildAssessmentQuestion(tx, userId, word, method);
+        const source = materialBookId && materialVersion ? { bookId: materialBookId, version: materialVersion } : null;
+        const build = await buildAssessmentQuestion(tx, userId, word, method, { choicePolicy, source });
         if (build.kind === "unavailable") {
           await advanceQuestionCandidate(tx, entry, exhausted, false);
           return exhausted ? readState(tx, userId, round, now) : null;
@@ -454,7 +455,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     return { phase: "replayed-answer", result, state, answeredQuestion, answerFeedback: answerFeedback(submission, source) };
   }
   if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
-    || item.word.meaningVersion !== question.meaningVersion) {
+    || (!question.assessmentFixedChoice && item.word.meaningVersion !== question.meaningVersion)) {
     return conflict();
   }
   const members = await membersFor(tx, round);

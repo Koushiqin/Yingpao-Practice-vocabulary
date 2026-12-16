@@ -52,6 +52,7 @@ export function editCustomMeaning(userId: string, wordId: string, change: string
     const pendingQuestions = await tx.studyQuestion.findMany({
       where: {
         meaningVersion: word.meaningVersion,
+        assessmentFixedChoice: false,
         submission: null,
         item: { wordId, completed: false, skipped: false, session: { userId, active: true } },
       },

@@ -127,6 +127,8 @@ model TeacherBookVersionWord {
   version  String
   position Int
   wordId   String
+  choiceOptions Json?
+  choiceAnswer String?
   bookVersion TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
   word     Word @relation(fields: [wordId], references: [id], onDelete: Restrict)
 
@@ -145,6 +147,7 @@ model TeacherTask {
   deadline      String
   publishedAt   DateTime
   assessmentMethods Json?
+  choicePolicy AssessmentChoicePolicy @default(dynamic)
   bookVersion   TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
   words         TeacherTaskWord[]
   recipients    TeacherTaskRecipient[]
@@ -331,6 +334,7 @@ model StudyQuestion {
   revealedAt     DateTime?
   assessmentMethod String?
   assessmentFallback Boolean?
+  assessmentFixedChoice Boolean @default(false)
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
   roundMember    LearnRoundMember?
@@ -380,12 +384,20 @@ model StudyAssessment {
   id        String @id @default(uuid())
   itemId    String
   methods   Json?
+  choicePolicy AssessmentChoicePolicy @default(dynamic)
+  materialBookId String?
+  materialVersion String?
   passedAt  DateTime?
   item      StudyItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
   batches   StudyAssessmentBatch[]
   questions LearnRoundQuestion[]
 
   @@index([itemId])
+}
+
+enum AssessmentChoicePolicy {
+  dynamic
+  fixed
 }
 
 model StudyAssessmentBatch {

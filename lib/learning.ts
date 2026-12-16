@@ -39,11 +39,15 @@ export async function newLearnItems(
   const configured = selected.some(({ batches }) => batches.some(({ methods }) => methods !== undefined));
   const items: Prisma.StudyItemUncheckedCreateWithoutSessionInput[] = selected.map(({ wordId, batches }, position) => ({
     wordId, position, teacherBatches: { createMany: { data: batches.map(({ id: batchId }) => ({ batchId })) } },
-    ...(configured && { assessments: { create: [...Map.groupBy(batches, batch => JSON.stringify(batch.methods)).values()]
-      .map(group => ({
-        methods: group[0].methods,
-        batches: { createMany: { data: group.map(({ id: batchId }) => ({ batchId })) } },
-      })) } }),
+    ...(configured && { assessments: { create: [...Map.groupBy(batches, ({ methods, choicePolicy, source }) =>
+      JSON.stringify([methods, choicePolicy, source])).values()]
+      .map(group => {
+        const { methods, choicePolicy, source } = group[0];
+        return {
+          methods, choicePolicy, materialBookId: source?.bookId, materialVersion: source?.version,
+          batches: { createMany: { data: group.map(({ id: batchId }) => ({ batchId })) } },
+        };
+      }) } }),
   }));
   const space = capacity - items.length;
   if (!space) return items;
