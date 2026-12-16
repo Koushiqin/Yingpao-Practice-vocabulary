@@ -437,6 +437,10 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   const round = question?.item.session.roundState;
   if (!question || !round) return conflict();
   const { item, submission, roundMember } = question;
+  const origin = question.roundQuestion ?? roundMember;
+  const answeredQuestion = origin ? {
+    questionId: question.id, submissionId: question.submissionId, sessionId: origin.sessionId, round: origin.round,
+  } : undefined;
   const source = question.roundQuestion ?? (item._count.teacherBatches && roundMember
     ? { ...roundMember, position: roundMember.testPosition }
     : null);
@@ -447,7 +451,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     }
     const result = toAnswerResult(submission, question);
     const state = item.session.active ? await readState(tx, userId, round, now) : undefined;
-    return { phase: "replayed-answer", result, state, answerFeedback: answerFeedback(submission, source) };
+    return { phase: "replayed-answer", result, state, answeredQuestion, answerFeedback: answerFeedback(submission, source) };
   }
   if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
     || item.word.meaningVersion !== question.meaningVersion) {
@@ -499,7 +503,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     },
   });
   const state = await readState(tx, userId, await updateRound(tx, round, { phase }), now);
-  return { ...state, answerFeedback: answerFeedback(saved, source) };
+  return { ...state, answeredQuestion, answerFeedback: answerFeedback(saved, source) };
 }
 
 export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
@@ -512,7 +516,7 @@ export async function runLearnRound(userId: string, input: LearnRoundAction): Pr
   // Persist the round order or previous answer before generating the next question.
   if (state.phase !== "question-unavailable" || state.canRetry) return state;
   const next = await generatePendingQuestion(userId, state, input.action === "resume");
-  return { ...next, answerFeedback: state.answerFeedback };
+  return { ...next, answeredQuestion: state.answeredQuestion, answerFeedback: state.answerFeedback };
 }
 
 export async function updateRoundAfterRemoval(tx: Tx, round: LearnRound) {

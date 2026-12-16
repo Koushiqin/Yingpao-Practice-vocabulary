@@ -56,13 +56,16 @@ export type LearnRoundState =
   | (RoundProgress & { phase: "mistakes"; mistakes: (RevealedAnswer & { wordId: string; spelling: string })[] })
   | (RoundProgress & { phase: "complete" });
 
-export type RoundAnswerFeedback = QuestionRef & {
+export type RoundAnsweredQuestion = QuestionRef & {
   sessionId: string;
   round: number;
+};
+
+export type RoundAnswerFeedback = RoundAnsweredQuestion & {
   position: number;
   correct: boolean;
 };
 
 export type LearnRoundResponse = (LearnRoundState
   | { phase: "replayed-answer"; result: AnswerResult; state?: LearnRoundState })
-  & { answerFeedback?: RoundAnswerFeedback };
+  & { answeredQuestion?: RoundAnsweredQuestion; answerFeedback?: RoundAnswerFeedback };

@@ -5,9 +5,9 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   parseQuestionRecovery, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState,
-  type QuestionRecovery, type RoundAnswerFeedback, type RoundStudyCard,
+  type QuestionRecovery, type RoundAnsweredQuestion, type RoundAnswerFeedback, type RoundStudyCard,
 } from "../../lib/learn-rounds-contract";
-import type { RevealedAnswer } from "../../lib/learning-contract";
+import type { AnswerInput, QuestionRef, RevealedAnswer } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 import { postStudy, StudyRequestError } from "../../lib/study-client";
 import { LearningCard } from "./learning-card";
@@ -70,6 +70,10 @@ function feedbackForRound(state?: LearnRoundState, feedback?: RoundAnswerFeedbac
     ? feedback : undefined;
 }
 
+function sameQuestion(left: QuestionRef, right: QuestionRef) {
+  return left.questionId === right.questionId && left.submissionId === right.submissionId;
+}
+
 function readRecovery(key: string) {
   try {
     return parseQuestionRecovery(JSON.parse(sessionStorage.getItem(key) ?? "null"));
@@ -97,7 +101,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
   const leavingPage = useRef(false);
   const recoveryContext = useRef<QuestionRecovery | null>(null);
 
-  const send = useCallback((input: LearnRoundAction) => {
+  const send = useCallback((input: LearnRoundAction, submittedCard?: RoundAnsweredQuestion) => {
     if (inFlight.current || leavingPage.current) return;
     setError("");
     setPending(true);
@@ -119,10 +123,21 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
         recoveryContext.current = nextRecovery ?? null;
         saveRecovery(recoveryKey, recoveryContext.current);
       }
-      setView(current => ({
-        state: nextState,
-        feedback: feedbackForRound(nextState, data.answerFeedback) ?? feedbackForRound(nextState, current.feedback),
-      }));
+      setView(current => {
+        const { answeredQuestion, answerFeedback } = data;
+        const clearFeedback = !answerFeedback && answeredQuestion && submittedCard
+          && (request.action === "answer" || request.action === "self-assess")
+          && sameQuestion(answeredQuestion, request) && sameQuestion(answeredQuestion, submittedCard)
+          && answeredQuestion.sessionId === submittedCard.sessionId && answeredQuestion.round === submittedCard.round
+          && current.state?.phase === "test" && sameQuestion(current.state.card, submittedCard)
+          && feedbackForRound(current.state, current.feedback)
+          && current.feedback?.sessionId === answeredQuestion.sessionId && current.feedback.round === answeredQuestion.round;
+        return {
+          state: nextState,
+          feedback: feedbackForRound(nextState, answerFeedback)
+            ?? (clearFeedback ? undefined : feedbackForRound(nextState, current.feedback)),
+        };
+      });
       return true;
     }).catch(failure => {
       if (recovery && failure instanceof StudyRequestError && failure.code === "question-recovery-expired") {
@@ -150,6 +165,12 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
       leavingPage.current = false;
       setLeaving(false);
     }
+  }
+
+  function submitAnswer(input: AnswerInput) {
+    if (state?.phase !== "test") return;
+    const { sessionId, round, card: { questionId, submissionId } } = state;
+    send(input, { sessionId, round, questionId, submissionId });
   }
 
   if (state?.phase === "legacy") {
@@ -217,7 +238,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
               <div className="study-options" role="group" aria-label="选择释义">
                 {state.card.options.map(answer => (
                   <button type="button" className="study-option" disabled={disabled} key={answer}
-                    onClick={() => send({ action: "answer", ...ref, answer })}>{answer}</button>
+                    onClick={() => submitAnswer({ action: "answer", ...ref, answer })}>{answer}</button>
                 ))}
               </div>
             ) : state.card.meaning === undefined ? (
@@ -228,9 +249,9 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
                 <Explanation meaning={state.card.meaning} explanation={state.card.explanation} />
                 <div className="study-actions">
                   <button type="button" className="button" disabled={disabled}
-                    onClick={() => send({ action: "self-assess", ...ref, passed: true })}>想起来了</button>
+                    onClick={() => submitAnswer({ action: "self-assess", ...ref, passed: true })}>想起来了</button>
                   <button type="button" disabled={disabled}
-                    onClick={() => send({ action: "self-assess", ...ref, passed: false })}>没想起来</button>
+                    onClick={() => submitAnswer({ action: "self-assess", ...ref, passed: false })}>没想起来</button>
                 </div>
               </>
             )}

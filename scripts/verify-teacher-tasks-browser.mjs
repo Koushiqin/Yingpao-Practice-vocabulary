@@ -9,8 +9,9 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const ids = { alice: "acceptance-alice", bob: "acceptance-bob", carol: "acceptance-carol", dan: "acceptance-dan" };
-const tokens = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), dan: randomUUID(), publisher: randomUUID() };
+const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round"];
+const ids = Object.fromEntries(students.map(name => [name, "acceptance-" + name]));
+const tokens = Object.fromEntries([...students, "publisher"].map(name => [name, randomUUID()]));
 const task = {
   taskId: "acceptance-shanghai-pair", bookId: "acceptance-book", version: "fixture-v1",
   startPosition: 1, wordCount: 2, plannedDays: 1, startDay: "2026-12-11",
@@ -46,12 +47,17 @@ async function prepare({ workspace, database }) {
     ['import { notFound } from "next/navigation";', 'import { notFound } from "next/navigation";\nimport { cookies } from "next/headers";'],
     ["  const identity = await hostStudentResolvers.getStore()?.(request);",
       "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
-      + "  const fixtureId = token === " + JSON.stringify(tokens.alice) + " ? " + JSON.stringify(ids.alice)
-      + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob)
-      + " : token === " + JSON.stringify(tokens.carol) + " ? " + JSON.stringify(ids.carol)
-      + " : token === " + JSON.stringify(tokens.dan) + " ? " + JSON.stringify(ids.dan) + " : undefined;\n"
+      + "  const fixtureId = token && new Map(" + JSON.stringify(students.map(name => [tokens[name], ids[name]])) + ").get(token);\n"
       + "  const identity = fixtureId ? { hostStudentId: fixtureId } : await hostStudentResolvers.getStore()?.(request);"],
   ]);
+  // Keep the mixed fixtures in teacher-first order in the staged acceptance server.
+  await replaceInStage(join(workspace, "lib", "learn-rounds.ts"), [[
+    "  const legacyWords = order.filter(entry => !entry.methods)",
+    "  if (order.some(entry => entry.methods) && order.some(entry => !entry.assessment)) {\n"
+      + "    order.sort((a, b) => Number(!!b.assessment) - Number(!!a.assessment));\n"
+      + "  }\n"
+      + "  const legacyWords = order.filter(entry => !entry.methods)",
+  ]]);
   await replaceInStage(join(workspace, "lib", "host-teacher-tasks.ts"), [
     ["  return (await hostAuthorizers.getStore()?.(request)) === true;",
       "  return request.headers.get(\"authorization\") === " + JSON.stringify("Bearer " + tokens.publisher) + ";"],
@@ -288,6 +294,110 @@ async function verifyConfiguredOverlap({ workspace, database }, browser, { page,
   console.log("已通过重叠教师任务验收，包含独立计分、错题续做、今日已学与复习排期。");
 }
 
+async function verifyMixedAnswerFeedback({ workspace }, browser, { page, post, sync, round, switchStudent }) {
+  await writeFile(join(workspace, "acceptance-clock"), start);
+  const feedbackVisible = () => browser.evaluate(() => document.body.innerText.includes("第 1 题：通过"));
+  const failures = [];
+  for (const student of ["mixed-submit", "mixed-retry", "mixed-old-round"]) {
+    browser.setScenario(student === "mixed-old-round" ? "旧轮自主题重放保留当前判定"
+      : student === "mixed-retry" ? "当前自主题响应丢失后重放清除判定" : "当前自主题提交清除判定");
+    await sync({ ...task, taskId: ids[student], studentIds: [ids[student]], wordCount: 1, assessmentMethods: ["self-assessment"] });
+    await post("/api/books", { action: "set-enabled", bookId: task.bookId, enabled: true }, student);
+    await post("/api/sessions", { action: "daily-goal", goal: 1 }, student);
+    await switchStudent(student);
+    await browser.navigate("/learn");
+    const readRound = () => round(undefined, student);
+    const olderRound = student === "mixed-old-round";
+    const answerFor = (card, passed) => card.mode === "choice"
+      ? { action: "answer", ...refs(card), answer: passed ? meanings[card.spelling]
+        : card.options.find(option => option !== meanings[card.spelling]) }
+      : { action: "self-assess", ...refs(card), passed };
+    const answerLabel = answer => answer.action === "answer" ? answer.answer : answer.passed ? "想起来了" : "没想起来";
+
+    async function showAutonomous(passed) {
+      await browseAndStartRound(browser, readRound);
+      const teacher = await readRound();
+      assert.equal(teacher.card.wordId, vocabulary[0].id);
+      assert.equal(teacher.roundTotal, 2);
+      await browser.click("揭晓释义");
+      await browser.click(passed ? "想起来了" : "没想起来");
+      await browser.visible(passed ? "第 1 题：通过" : "第 1 题：未通过");
+      await browser.visible("测试 2 / 2");
+      const autonomous = await readRound();
+      assert.equal(autonomous.card.wordId, vocabulary[1].id);
+      if (autonomous.card.mode === "self-assessment") {
+        await browser.click("揭晓释义");
+        await browser.visible(vocabulary[1].meaning);
+      }
+      return autonomous;
+    }
+
+    let previousAnswer;
+    if (olderRound) {
+      const previous = await showAutonomous(false);
+      previousAnswer = answerFor(previous.card, false);
+      await browser.click(answerLabel(previousAnswer));
+      await browser.visible("错词汇总");
+      await browser.click("继续学习");
+      await browser.visible("第 2 轮");
+    }
+    const active = await showAutonomous(true);
+    const answer = answerFor(active.card, true);
+    const expectedOrigin = { ...refs(active.card), sessionId: active.sessionId, round: active.round };
+    const lost = student === "mixed-retry";
+    if (olderRound || lost) {
+      await browser.evaluate((questionId, previousAnswer) => {
+        const send = window.fetch;
+        window.fetch = async (input, init) => {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+          if (!["answer", "self-assess"].includes(body?.action) || body.questionId !== questionId) return send(input, init);
+          window.fetch = send;
+          const response = await send(input, previousAnswer ? { ...init, body: JSON.stringify(previousAnswer) } : init);
+          if (response.ok && !previousAnswer) {
+            await response.json();
+            throw new TypeError("验收：自主题响应丢失");
+          }
+          window.acceptancePreviousAnswer = await response.clone().json();
+          return response;
+        };
+      }, active.card.questionId, previousAnswer ?? null);
+    }
+    await browser.click(answerLabel(answer));
+    if (olderRound) {
+      const replay = await browser.until("旧轮重放处理完成", () => browser.evaluate(() =>
+        document.querySelector(".study-sheet")?.getAttribute("aria-busy") === "false" && window.acceptancePreviousAnswer));
+      assert.equal(await feedbackVisible(), true);
+      assert.equal(replay.phase, "replayed-answer");
+      assert.equal(replay.answerFeedback, undefined);
+      assert.equal(replay.state.round, 2);
+      assert.deepEqual(refs(replay.state.card), refs(active.card));
+      assert.deepEqual(replay.answeredQuestion, { ...refs(previousAnswer), sessionId: active.sessionId, round: 1 });
+      continue;
+    }
+    if (lost) {
+      await browser.visible("验收：自主题响应丢失");
+      assert.equal(await feedbackVisible(), true);
+      assert.equal((await readRound()).dailyPlan.autonomousPassed, 1);
+      assert.match(await page("/teacher-tasks", student), /1 \/ 1 词，剩余 0 词/);
+      await browser.click(answerLabel(answer));
+    }
+    await browser.visible("本组完成");
+    if (await feedbackVisible()) failures.push(student + " 仍显示上一道教师题的判定");
+    const completed = await readRound();
+    assert.equal(completed.completed, 2);
+    assert.equal(completed.todayLearned, 2);
+    assert.equal(completed.dailyPlan.autonomousPassed, 1);
+    assert.match(await page("/teacher-tasks", student), /1 \/ 1 词，剩余 0 词/);
+    const replay = await round(answer, student);
+    assert.equal(replay.phase, "replayed-answer");
+    assert.equal(replay.answerFeedback, undefined);
+    assert.deepEqual(replay.answeredQuestion, expectedOrigin);
+    assert.deepEqual(await readRound(), completed);
+  }
+  assert.deepEqual(failures, []);
+  console.log("混合组反馈验收通过：正常提交和当前题重放清除旧判定，旧轮重放保留当前教师判定。");
+}
+
 async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
   browser.setScenario("暂停写入失败后整页刷新，定向重读原考核项");
   await sync({ ...task, taskId: "acceptance-recovery-reload", studentIds: [ids.dan], wordCount: 1,
@@ -458,6 +568,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await verifyLostAnswerResponse({ workspace, database }, browser, { page, post, sync, round, switchStudent });
     await verifyConfiguredOverlap({ workspace, database }, browser, { page, sync, round, switchStudent });
     await verifyQuestionRecoveryReload(browser, { sync, switchStudent });
+    await verifyMixedAnswerFeedback({ workspace }, browser, { page, post, sync, round, switchStudent });
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }

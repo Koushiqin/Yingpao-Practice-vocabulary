@@ -304,8 +304,10 @@ test("configured teacher assessments through the study routes", async t => {
     assert.deepEqual(paused.answerFeedback, {
       ...ref(first.card), sessionId: first.sessionId, round: 1, position: 1, correct: true,
     });
+    assert.deepEqual(paused.answeredQuestion, { ...ref(first.card), sessionId: first.sessionId, round: 1 });
     const replay = await round(id, answer);
     assert.deepEqual(replay.answerFeedback, paused.answerFeedback);
+    assert.deepEqual(replay.answeredQuestion, paused.answeredQuestion);
     assert.equal(replay.result.completed, 1);
     assert.equal(replay.result.dueOn, "2026-12-16");
     failNext = false;
@@ -563,6 +565,42 @@ test("configured teacher assessments through the study routes", async t => {
     assert.equal(state.completed, 2);
     assert.equal(state.dailyPlan.autonomousPassed, 1);
     assert.deepEqual(await progress(id), { "mixed-a": 1, "mixed-equal": 1, "mixed-other": 1, "mixed-old": 1 });
+  });
+
+  await t.test("autonomous submissions and replays return the original question and round", async () => {
+    const id = "mixed-answer-origin";
+    await publish(id, "self-assessment");
+    await as(id, () => post(books.POST, { action: "set-enabled", bookId: "test-book", enabled: true }));
+    await as(id, () => post(settings.POST, { action: "daily-goal", goal: 1 }));
+    let state = await start(id);
+    assert.equal(state.roundTotal, 2);
+    let autonomousAnswer;
+    let origin;
+    while (state.phase === "test") {
+      const autonomous = state.card.wordId !== "word-0";
+      const answer = await prepareAnswer(id, state.card, !autonomous);
+      const expected = { ...ref(state.card), sessionId: state.sessionId, round: 1 };
+      state = await round(id, answer);
+      assert.deepEqual(state.answeredQuestion, expected);
+      if (autonomous) {
+        autonomousAnswer = answer;
+        origin = expected;
+        assert.equal(state.answerFeedback, undefined);
+      }
+    }
+    assert.ok(autonomousAnswer);
+    assert.equal(state.phase, "mistakes");
+    const sameRound = await round(id, autonomousAnswer);
+    assert.equal(sameRound.phase, "replayed-answer");
+    assert.deepEqual(sameRound.answeredQuestion, origin);
+    assert.equal(sameRound.answerFeedback, undefined);
+    assert.equal(sameRound.state.round, 1);
+    await round(id, { action: "continue", ...cursor(state) });
+    const nextRound = await round(id, autonomousAnswer);
+    assert.equal(nextRound.phase, "replayed-answer");
+    assert.deepEqual(nextRound.answeredQuestion, origin);
+    assert.equal(nextRound.answerFeedback, undefined);
+    assert.equal(nextRound.state.round, 2);
   });
 
   await t.test("teacher answer feedback freezes the displayed position after an earlier word is removed", async () => {
