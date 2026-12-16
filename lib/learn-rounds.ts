@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
+import { gradeChinese, type ChineseGradeInput, type ChineseGradeResult } from "./assessment-grading";
 import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
 import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
@@ -29,10 +31,10 @@ function membersFor(tx: Tx, { sessionId, round }: LearnRound) {
         skipped: true, wordId: true, word: { select: { spelling: true } },
         assessments: { include: {
           batches: { select: { batchId: true } },
-          questions: { where: { sessionId, round }, include: { question: { include: { submission: true } } } },
+          questions: { where: { sessionId, round }, include: { question: { include: { submission: true, pendingGrading: true } } } },
         } },
       } },
-      question: { include: { submission: true } },
+      question: { include: { submission: true, pendingGrading: true } },
     },
   });
 }
@@ -110,7 +112,14 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     }
     const { item, question } = member;
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
-    const card = storedAssessmentQuestionHandler(question).card(identity, question);
+    let card = storedAssessmentQuestionHandler(question).card(identity, question);
+    if (card.mode === "english-to-chinese-fill" && question.pendingGrading) {
+      const { answerZh, answerEn, failure, claimExpiresAt } = question.pendingGrading;
+      card = { ...card, pendingGrading: {
+        status: failure || claimExpiresAt <= now ? "retry" : "grading", answerZh,
+        ...(answerEn !== null && { answerEn }),
+      } };
+    }
     return { ...common, phase: "test", card, position: index + 1, roundTotal: order.length };
   }
 
@@ -234,6 +243,9 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
 
 type RoundNavigation = Exclude<Extract<LearnRoundAction, { sessionId: string }>, { action: "recover-question" }>;
 type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
+type GradeClaim = { phase: "grading-claimed"; claimId: string; gradingInput: ChineseGradeInput };
+type GradeCompletion = { claimId: string; result: ChineseGradeResult };
+const gradingLeaseMs = 30_000;
 type RetryAction = Extract<LearnRoundAction, { action: "retry-question" }>;
 type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }> & CandidateContext;
 
@@ -422,7 +434,17 @@ async function navigateRound(tx: Tx, userId: string, input: RoundNavigation, now
   return readState(tx, userId, next, now);
 }
 
-async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction, now: Date): Promise<LearnRoundResponse> {
+function readFillSnapshot(value: Prisma.JsonValue): Omit<ChineseGradeInput, "studentAnswerZh"> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { word, acceptedMeaningsZh } = value;
+  if (typeof word !== "string" || !Array.isArray(acceptedMeaningsZh)
+    || !acceptedMeaningsZh.every(entry => typeof entry === "string")) return null;
+  return { word, acceptedMeaningsZh };
+}
+
+async function actOnQuestion(
+  tx: Tx, userId: string, input: RoundQuestionAction, now: Date, grading?: GradeCompletion,
+): Promise<(LearnRoundResponse & CandidateContext) | GradeClaim> {
   const question = await tx.studyQuestion.findFirst({
     where: { id: input.questionId, submissionId: input.submissionId, item: { session: { userId, kind: "LEARN" } } },
     include: {
@@ -431,13 +453,14 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
         _count: { select: { teacherBatches: true } },
       } },
       submission: true,
+      pendingGrading: true,
       roundQuestion: { select: { sessionId: true, round: true, position: true } },
       roundMember: { select: { sessionId: true, round: true, testPosition: true } },
     },
   });
   const round = question?.item.session.roundState;
   if (!question || !round) return conflict();
-  const { item, submission, roundMember } = question;
+  const { item, submission, roundMember, pendingGrading } = question;
   const origin = question.roundQuestion ?? roundMember;
   const answeredQuestion = origin ? {
     questionId: question.id, submissionId: question.submissionId, sessionId: origin.sessionId, round: origin.round,
@@ -446,8 +469,18 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     ? { ...roundMember, position: roundMember.testPosition }
     : null);
   const handler = storedAssessmentQuestionHandler(question);
+  const fillAction = input.action === "fill-answer" || input.action === "retry-grading";
+  const storedFill = question.assessmentMethod === "english-to-chinese-fill";
+  if (fillAction && !storedFill) return conflict();
+  if (storedFill && !fillAction) throw new LearningError("这道题需要填写中文释义。", 400);
+  if (input.action === "fill-answer" && (input.answerEn !== undefined || !input.answerZh.trim())) {
+    throw new LearningError("这道题只需要填写中文释义。", 400);
+  }
   if (submission) {
-    if (submission.userId !== userId || input.action === "reveal" || !handler.matchesSubmission(input, submission.answer)) {
+    const sameAnswer = fillAction
+      ? input.action === "retry-grading" || input.answerZh === submission.answer
+      : input.action !== "reveal" && handler.matchesSubmission(input, submission.answer);
+    if (submission.userId !== userId || !sameAnswer) {
       return conflict();
     }
     const result = toAnswerResult(submission, question);
@@ -455,7 +488,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     return { phase: "replayed-answer", result, state, answeredQuestion, answerFeedback: answerFeedback(submission, source) };
   }
   if (!item.session.active || round.phase !== "test" || item.completed || item.skipped
-    || (!question.assessmentFixedChoice && item.word.meaningVersion !== question.meaningVersion)) {
+    || (!question.assessmentFixedChoice && !storedFill && item.word.meaningVersion !== question.meaningVersion)) {
     return conflict();
   }
   const members = await membersFor(tx, round);
@@ -472,7 +505,44 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
     return readState(tx, userId, round, now);
   }
 
-  const correct = handler.judge(input, question);
+  let correct: boolean;
+  let answer: string;
+  if (fillAction) {
+    const snapshot = readFillSnapshot(question.fillSnapshot);
+    if (!snapshot) return conflict();
+    if (input.action === "fill-answer" && pendingGrading && pendingGrading.answerZh !== input.answerZh) return conflict();
+    const originalAnswer = input.action === "fill-answer" ? input.answerZh : pendingGrading?.answerZh;
+    if (originalAnswer === undefined) return conflict();
+    answer = originalAnswer;
+    if (grading) {
+      if (pendingGrading?.claimId !== grading.claimId) return readState(tx, userId, round, now);
+      if (grading.result.kind !== "graded") {
+        await tx.pendingAssessmentGrading.update({
+          where: { questionId: question.id }, data: { failure: grading.result.kind },
+        });
+        return readState(tx, userId, round, now);
+      }
+      correct = grading.result.correct;
+      await tx.pendingAssessmentGrading.delete({ where: { questionId: question.id } });
+    } else if (pendingGrading && (input.action === "fill-answer"
+      || (!pendingGrading.failure && pendingGrading.claimExpiresAt > now))) {
+      return readState(tx, userId, round, now);
+    } else if (!pendingGrading && snapshot.acceptedMeaningsZh.includes(answer.trim())) {
+      correct = true;
+    } else {
+      const claimId = randomUUID();
+      const lease = { claimId, claimExpiresAt: new Date(now.getTime() + gradingLeaseMs), failure: null };
+      await tx.pendingAssessmentGrading.upsert({
+        where: { questionId: question.id },
+        create: { questionId: question.id, answerZh: answer, ...lease },
+        update: lease,
+      });
+      return { phase: "grading-claimed", claimId, gradingInput: { ...snapshot, studentAnswerZh: answer } };
+    }
+  } else {
+    correct = handler.judge(input, question);
+    answer = input.action === "answer" ? input.answer : String(input.passed);
+  }
   let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
   if (correct) {
     const assessment = current.assessment;
@@ -497,7 +567,7 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   const saved = await tx.studySubmission.create({
     data: {
       userId, id: input.submissionId, questionId: question.id,
-      answer: input.action === "answer" ? input.answer : String(input.passed),
+      answer,
       answeredAt: now, correct, firstLearnedAt: progress?.firstLearnedAt ?? null, dueOn: progress?.dueOn ?? null,
       roundPosition: currentIndex + 1,
       todayLearned: await countLearnedToday(userId, tx, now), completed, finished: phase === "complete",
@@ -509,11 +579,17 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
 
 export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
   if (input.action === "recover-question") return recoverPendingQuestion(userId, input);
-  const state = await inStudyTransaction<LearnRoundResponse & CandidateContext>(userId, (tx, now) => {
+  let state = await inStudyTransaction<(LearnRoundResponse & CandidateContext) | GradeClaim>(userId, (tx, now) => {
     if ("sessionId" in input) return navigateRound(tx, userId, input, now);
     if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
     return resume(tx, userId, now, input.action === "continue-autonomous");
   });
+  if (state.phase === "grading-claimed" && "questionId" in input) {
+    const { claimId, gradingInput } = state;
+    const result = await gradeChinese(gradingInput);
+    state = await inStudyTransaction(userId, (tx, now) => actOnQuestion(tx, userId, input, now, { claimId, result }));
+  }
+  if (state.phase === "grading-claimed") return conflict();
   // Persist the round order or previous answer before generating the next question.
   if (state.phase !== "question-unavailable" || state.canRetry) return state;
   const next = await generatePendingQuestion(userId, state, input.action === "resume");

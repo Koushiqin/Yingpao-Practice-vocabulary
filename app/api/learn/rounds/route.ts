@@ -34,6 +34,13 @@ function actionFrom(value: unknown): LearnRoundAction | null {
   if (!("questionId" in value) || typeof value.questionId !== "string" || !value.questionId
     || !("submissionId" in value) || typeof value.submissionId !== "string" || !value.submissionId) return null;
   const ref = { questionId: value.questionId, submissionId: value.submissionId };
+  if (action === "fill-answer" && "answerZh" in value && typeof value.answerZh === "string" && value.answerZh.trim()) {
+    if ("answerEn" in value) {
+      return typeof value.answerEn === "string" ? { action, ...ref, answerZh: value.answerZh, answerEn: value.answerEn } : null;
+    }
+    return { action, ...ref, answerZh: value.answerZh };
+  }
+  if (action === "retry-grading") return { action, ...ref };
   if (action === "reveal") return { action, ...ref };
   if (action === "answer" && "answer" in value && typeof value.answer === "string") {
     return { action, ...ref, answer: value.answer };

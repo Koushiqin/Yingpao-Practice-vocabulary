@@ -1,6 +1,6 @@
 import { Prisma, type StudyQuestion } from "@prisma/client";
 import { isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
-import { readFixedChoice, type AssessmentBuildContext } from "./assessment-materials";
+import { readAcceptedMeaningsZh, readFixedChoice, type AssessmentBuildContext } from "./assessment-materials";
 import type { RoundTestCard } from "./learn-rounds-contract";
 import type { AnswerInput, QuestionRef } from "./learning-contract";
 import { validateStudyAnswer } from "./learning";
@@ -47,6 +47,10 @@ function requireChoiceAnswer(): never {
   throw new LearningError("这道题需要选择释义。", 400);
 }
 
+function requireFillAnswer(): never {
+  throw new LearningError("这道题需要填写中文释义。", 400);
+}
+
 const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
   choice: {
     async build(tx, userId, word, context) {
@@ -65,6 +69,19 @@ const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
       return isCorrectStudyAnswer(input, question.meaning);
     },
     matchesSubmission: (input, answer) => input.action === "answer" && input.answer === answer,
+  },
+  "english-to-chinese-fill": {
+    async build(tx, _userId, word, context) {
+      if (!context?.source || !word.spelling.trim()) return { kind: "unavailable" };
+      const acceptedMeaningsZh = await readAcceptedMeaningsZh(tx, context.source, word.id, word.meaningZh);
+      return { kind: "ready", data: {
+        ...questionContent(word), options: [], fillSnapshot: { word: word.spelling, acceptedMeaningsZh },
+      } };
+    },
+    card: (ref) => ({ ...ref, mode: "english-to-chinese-fill" }),
+    validateReveal: requireFillAnswer,
+    judge: requireFillAnswer,
+    matchesSubmission: () => false,
   },
   "self-assessment": {
     build: (_tx, _userId, word) => buildQuestion(word),

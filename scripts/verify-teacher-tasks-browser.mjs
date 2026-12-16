@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,7 +10,7 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round"];
+const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round", "fill"];
 const ids = Object.fromEntries(students.map(name => [name, "acceptance-" + name]));
 const tokens = Object.fromEntries([...students, "publisher"].map(name => [name, randomUUID()]));
 const task = {
@@ -39,6 +40,14 @@ async function prepare({ workspace, database }) {
   // This adapter exists only in the temporary loopback copy. The application
   // continues to require the real host resolver and authorizer when deployed.
   const clockFile = join(workspace, "acceptance-clock");
+  const grader = join(workspace, "lib", "assessment-grading.ts");
+  if (existsSync(grader)) {
+    const entry = "export async function gradeChinese(input: ChineseGradeInput): Promise<ChineseGradeResult> {";
+    await replaceInStage(grader, [[entry, 'import { existsSync } from "node:fs";\n' + entry + '\n'
+      + '  if (input.studentAnswerZh === "验收手填释义") return existsSync('
+      + JSON.stringify(join(workspace, "acceptance-grading-ready"))
+      + ') ? { kind: "graded", correct: true } : { kind: "call-failure" };']]);
+  }
   await writeFile(clockFile, start);
   await writeFile(join(workspace, "lib", "acceptance-clock.ts"),
     'import { readFileSync } from "node:fs";\nexport const acceptanceNow = () => new Date(readFileSync('
@@ -490,6 +499,31 @@ async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
   console.log("整页刷新恢复通过：身份拒绝和失效快照转为普通重读，冲突和暂时失败保留原考核游标及手动重试。");
 }
 
+async function verifyChineseFill(browser, { workspace, sync, round, switchStudent }) {
+  browser.setScenario("填空判分失败后刷新并重试原答案");
+  await sync({ ...task, taskId: "acceptance-fill", studentIds: [ids.fill], wordCount: 1,
+    assessmentMethods: ["english-to-chinese-fill"] });
+  await switchStudent("fill");
+  await browser.navigate("/learn");
+  const readRound = () => round(undefined, "fill");
+  await browseAndStartRound(browser, readRound);
+  const { card } = await readRound();
+  assert.equal(card.mode, "english-to-chinese-fill");
+  const answer = "验收手填释义";
+  await browser.fill("answerZh", answer);
+  await browser.click("提交答案");
+  await browser.visible("暂时无法判分，请重试");
+  await browser.navigate("/learn");
+  await browser.visible("暂时无法判分，请重试");
+  assert.equal(await browser.evaluate(() => document.querySelector("input[name=answerZh]")?.value), answer);
+  assert.deepEqual(refs((await readRound()).card), refs(card));
+  await writeFile(join(workspace, "acceptance-grading-ready"), "");
+  await browser.click("重试判分");
+  await browser.visible("本组完成");
+  await browser.visible("第 1 题：通过");
+  assert.equal((await readRound()).completed, 1);
+}
+
 async function verifyFlow({ origin, workspace, database }, browser) {
   const { request, page, post, sync } = transport(origin);
   const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
@@ -604,6 +638,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await verifyConfiguredOverlap({ workspace, database }, browser, { page, sync, round, switchStudent });
     await verifyQuestionRecoveryReload(browser, { sync, switchStudent });
     await verifyMixedAnswerFeedback({ workspace }, browser, { page, post, sync, round, switchStudent });
+    await verifyChineseFill(browser, { workspace, sync, round, switchStudent });
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }

@@ -4,13 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  parseQuestionRecovery, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState,
+  parseQuestionRecovery, type FillQuestionAction, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState,
   type QuestionRecovery, type RoundAnsweredQuestion, type RoundAnswerFeedback, type RoundStudyCard,
 } from "../../lib/learn-rounds-contract";
 import type { AnswerInput, QuestionRef, RevealedAnswer } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
 import { postStudy, StudyRequestError } from "../../lib/study-client";
 import { LearningCard } from "./learning-card";
+import { RoundAnswerForm } from "./round-answer-form";
 
 const annotationNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
 
@@ -19,7 +20,7 @@ function Explanation({ meaning, explanation }: RevealedAnswer) {
     <>
       {explanation?.meaningZh && <p>中文解释：{explanation.meaningZh}</p>}
       {explanation?.meaningEn && <p>英文解释：<span lang="en">{explanation.meaningEn}</span></p>}
-      {!explanation?.meaningZh && !explanation?.meaningEn && <p>{meaning}</p>}
+      {!explanation?.meaningZh && !explanation?.meaningEn && !!meaning.trim() && <p>{meaning}</p>}
       {!!explanation?.examples.length && (
         <ol aria-label="例句">
           {explanation.examples.map(({ sentence, translation }, index) => (
@@ -168,7 +169,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
     }
   }
 
-  function submitAnswer(input: AnswerInput) {
+  function submitAnswer(input: AnswerInput | FillQuestionAction) {
     if (state?.phase !== "test") return;
     const { sessionId, round, card: { questionId, submissionId } } = state;
     send(input, { sessionId, round, questionId, submissionId });
@@ -242,6 +243,11 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
                     onClick={() => submitAnswer({ action: "answer", ...ref, answer })}>{answer}</button>
                 ))}
               </div>
+            ) : state.card.mode === "english-to-chinese-fill" ? (
+              <RoundAnswerForm key={ref.questionId} pendingGrading={state.card.pendingGrading} disabled={disabled}
+                submit={answerZh => submitAnswer({ action: "fill-answer", ...ref, answerZh })}
+                retry={() => submitAnswer({ action: "retry-grading", ...ref })}
+                reread={() => send({ action: "resume" })} />
             ) : state.card.meaning === undefined ? (
               <button type="button" className="button" disabled={disabled}
                 onClick={() => send({ action: "reveal", ...ref })}>揭晓释义</button>

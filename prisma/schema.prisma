@@ -129,6 +129,7 @@ model TeacherBookVersionWord {
   wordId   String
   choiceOptions Json?
   choiceAnswer String?
+  meaningsZh Json?
   bookVersion TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
   word     Word @relation(fields: [wordId], references: [id], onDelete: Restrict)
 
@@ -335,8 +336,10 @@ model StudyQuestion {
   assessmentMethod String?
   assessmentFallback Boolean?
   assessmentFixedChoice Boolean @default(false)
+  fillSnapshot   Json?
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
+  pendingGrading PendingAssessmentGrading?
   roundMember    LearnRoundMember?
   roundQuestion  LearnRoundQuestion?
 
@@ -348,6 +351,16 @@ enum LearnRoundPhase {
   test
   mistakes
   complete
+}
+
+model PendingAssessmentGrading {
+  questionId     String        @id
+  answerZh       String
+  answerEn       String?
+  claimId        String
+  claimExpiresAt DateTime
+  failure        String?
+  question       StudyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
 }
 
 model LearnRound {

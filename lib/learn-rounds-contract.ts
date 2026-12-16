@@ -21,6 +21,10 @@ export function parseQuestionRecovery(value: unknown): QuestionRecovery | null {
   return { sessionId, round, revision, roundQuestionId, candidateIndex, questionPause, retryState };
 }
 
+export type FillSubmission = QuestionRef & { action: "fill-answer"; answerZh: string; answerEn?: string };
+export type FillQuestionAction = FillSubmission | (QuestionRef & { action: "retry-grading" });
+export type PendingGradingCard = { status: "grading" | "retry"; answerZh: string; answerEn?: string };
+
 export type LearnRoundAction =
   | { action: "resume" | "continue-autonomous" }
   | ({ action: "visit"; itemId: string } & LearnRoundCursor)
@@ -28,7 +32,8 @@ export type LearnRoundAction =
   | ({ action: "recover-question" } & QuestionRecovery)
   | ({ action: "start-test" | "continue" | "next-group" | "continue-autonomous" } & LearnRoundCursor)
   | RevealInput
-  | AnswerInput;
+  | AnswerInput
+  | FillQuestionAction;
 
 type RoundProgress = LearnRoundCursor & {
   total: number;
@@ -42,6 +47,7 @@ export type RoundStudyCard = Pick<StudyCard, "wordId" | "spelling" | "phoneticUk
 
 export type RoundTestCard = QuestionRef & Pick<StudyCard, "wordId" | "spelling"> & (
   | { mode: "choice"; options: string[] }
+  | { mode: "english-to-chinese-fill"; pendingGrading?: PendingGradingCard }
   | ({ mode: "self-assessment" } & Partial<RevealedAnswer>)
 );
 

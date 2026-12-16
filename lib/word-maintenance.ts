@@ -58,12 +58,14 @@ export function editCustomMeaning(userId: string, wordId: string, change: string
       },
       select: {
         itemId: true, options: true, assessmentMethod: true, assessmentFallback: true,
+        fillSnapshot: true,
         roundMember: { select: { sessionId: true, round: true } },
         roundQuestion: { select: { id: true, sessionId: true, assessment: { select: { methods: true } } } },
       },
     });
     const changedRounds = new Set<string>();
-    for (const { itemId, options, assessmentMethod, assessmentFallback, roundMember, roundQuestion } of pendingQuestions) {
+    for (const { itemId, options, assessmentMethod, assessmentFallback, fillSnapshot, roundMember, roundQuestion } of pendingQuestions) {
+      if (fillSnapshot !== null) continue;
       const selfAssessment = readOptions(options).length === 0;
       if (roundQuestion || roundMember) {
         const nextOptions = selfAssessment ? [] : await questionOptions(tx, userId, updatedWord);
