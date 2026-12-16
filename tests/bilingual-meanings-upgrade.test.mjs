@@ -43,7 +43,10 @@ test("旧库升级保留词书归属、学习排期、待答题与历史作答",
     return {
       membership: database.prepare('SELECT * FROM "BookWord" ORDER BY bookId, wordId').all(),
       progress: database.prepare('SELECT * FROM "WordProgress"').all(),
-      history: database.prepare('SELECT * FROM "StudySubmission"').all(),
+      history: database.prepare(`
+        SELECT userId, id, questionId, answer, answeredAt, correct, firstLearnedAt, dueOn, todayLearned, completed, finished
+        FROM "StudySubmission"
+      `).all(),
       questions: database.prepare('SELECT id, itemId, submissionId, options, meaning, meaningVersion, revealedAt FROM "StudyQuestion" ORDER BY id').all(),
     };
   }
@@ -53,6 +56,7 @@ test("旧库升级保留词书归属、学习排期、待答题与历史作答",
   const upgraded = new DatabaseSync(database);
   try {
     assert.deepEqual(snapshot(upgraded), before);
+    assert.equal(upgraded.prepare('SELECT roundPosition FROM "StudySubmission" WHERE id = ?').get("old-answer").roundPosition, null);
     assert.equal(upgraded.prepare('SELECT meaningZh FROM "Word" WHERE id = ?').get("system-predict").meaningZh, "预测");
     assert.deepEqual({ ...upgraded.prepare('SELECT id, meaning, meaningZh, meaningEn FROM "Word" WHERE id = ?').get("custom-predict") },
       { id: "custom-predict", meaning: "旧词原文", meaningZh: null, meaningEn: null });
