@@ -1,5 +1,5 @@
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
-import { normalizeAssessmentMethods } from "./assessment-methods";
+import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
 import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult } from "./learning";
@@ -350,7 +350,7 @@ async function generatePendingQuestion(userId: string, pending: PendingQuestion,
         if (!Array.isArray(order) || index === null || index < 0 || index > order.length) return conflict();
         const exhausted = index === order.length;
         const method = exhausted ? "self-assessment" : order[index];
-        if (method !== "choice" && method !== "self-assessment") return conflict();
+        if (!isAssessmentMethod(method)) return conflict();
         attempt = { entry, exhausted };
         const { item } = entry.assessment;
         const word = await tx.word.findUniqueOrThrow({ where: { id: item.wordId } });

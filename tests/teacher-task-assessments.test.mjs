@@ -61,7 +61,10 @@ test("configured teacher assessments through the study routes", async t => {
   const ref = ({ questionId, submissionId }) => ({ questionId, submissionId });
 
   await t.test("stored question methods own the card, reveal, verdict and replay rules", async () => {
+    const { isAssessmentMethod } = await import("../lib/assessment-methods.ts");
     const { storedAssessmentQuestionHandler } = await import("../lib/assessment-questions.ts");
+    for (const method of ["choice", "self-assessment"]) assert.equal(isAssessmentMethod(method), true);
+    for (const method of ["unknown", "toString", null]) assert.equal(isAssessmentMethod(method), false);
     const identity = { wordId: "word-0", spelling: "word-0", questionId: "question", submissionId: "submission" };
     const stored = { options: ["meaning-0", "meaning-1"], meaning: "meaning-0", explanation: null, revealedAt: null };
     const selected = { action: "answer", ...ref(identity), answer: "meaning-0" };
@@ -89,6 +92,14 @@ test("configured teacher assessments through the study routes", async t => {
     assert.equal(choiceHandler.matchesSubmission(selected, "meaning-0"), true);
     assert.equal(choiceHandler.matchesSubmission(selected, "meaning-1"), false);
     assert.equal(choiceHandler.matchesSubmission(self, "false"), false);
+
+    const legacyChoice = { ...stored, assessmentMethod: null };
+    const legacySelf = { ...legacyChoice, options: [] };
+    assert.deepEqual(storedAssessmentQuestionHandler(legacyChoice).card(identity, legacyChoice),
+      { ...identity, mode: "choice", options: stored.options });
+    assert.deepEqual(storedAssessmentQuestionHandler(legacySelf).card(identity, legacySelf),
+      { ...identity, mode: "self-assessment" });
+    assert.throws(() => storedAssessmentQuestionHandler({ ...stored, assessmentMethod: "unknown" }), { status: 409 });
   });
   async function start(id, study = undefined) {
     study ??= await round(id);

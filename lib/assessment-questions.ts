@@ -1,5 +1,5 @@
 import { Prisma, type StudyQuestion } from "@prisma/client";
-import type { AssessmentMethod } from "./assessment-methods";
+import { isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
 import type { RoundTestCard } from "./learn-rounds-contract";
 import type { AnswerInput, QuestionRef } from "./learning-contract";
 import { validateStudyAnswer } from "./learning";
@@ -79,7 +79,7 @@ export function assessmentQuestionHandler(method: AssessmentMethod): AssessmentQ
 export function storedAssessmentQuestionHandler(question: AssessmentQuestionSnapshot): AssessmentQuestionHandler {
   const method = question.assessmentMethod;
   if (method === null) return handlers[readOptions(question.options).length ? "choice" : "self-assessment"];
-  if (method === "choice" || method === "self-assessment") return handlers[method];
+  if (isAssessmentMethod(method)) return handlers[method];
   throw new LearningError(refreshLearningMessage);
 }
 
