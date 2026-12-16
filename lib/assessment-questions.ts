@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import type { AssessmentMethod } from "./assessment-methods";
 import { questionContent, questionOptions, type QuestionWord } from "./questions";
 
@@ -26,19 +26,10 @@ export async function buildAssessmentQuestion(
   return { kind: "ready", data: { ...content, options } };
 }
 
-export async function buildConfiguredAssessmentQuestion(
-  tx: Prisma.TransactionClient, userId: string, word: AssessmentWord, order: readonly AssessmentMethod[],
-) {
-  for (const [candidateIndex, assessmentMethod] of order.entries()) {
-    const build = await buildAssessmentQuestion(tx, userId, word, assessmentMethod);
-    if (build.kind === "ready") {
-      return { candidateIndex, data: { ...build.data, assessmentMethod, assessmentFallback: false } };
-    }
-  }
-  if (order.includes("self-assessment")) return null;
-  const fallback = await buildAssessmentQuestion(tx, userId, word, "self-assessment");
-  return fallback.kind === "ready" ? {
-    candidateIndex: order.length,
-    data: { ...fallback.data, assessmentMethod: "self-assessment" as const, assessmentFallback: true },
-  } : null;
+const temporaryDatabaseCodes = new Set(["P1001", "P1002", "P1008", "P1017", "P2024", "P2028", "P2034", "P2037"]);
+
+export function isTemporaryQuestionError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) return temporaryDatabaseCodes.has(error.code);
+  if (error instanceof Prisma.PrismaClientInitializationError) return temporaryDatabaseCodes.has(error.errorCode ?? "");
+  return error instanceof Prisma.PrismaClientUnknownRequestError && /SQLITE_(BUSY|LOCKED)|database is locked/i.test(error.message);
 }

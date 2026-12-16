@@ -184,6 +184,15 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
             )}
           </>
         )}
+        {state?.phase === "question-unavailable" && cursor && (
+          <div className="notice">
+            <p>测试 {state.position} / {state.roundTotal}</p>
+            <p role="status">{state.canRetry ? "暂时无法出题，请重试。" : "暂时无法出题，请稍后继续"}</p>
+            <button type="button" disabled={disabled} onClick={() => send(state.canRetry
+              ? { action: "retry-question", ...cursor, roundQuestionId: state.roundQuestionId }
+              : { action: "resume" })}>{state.canRetry ? "重试" : "稍后继续"}</button>
+          </div>
+        )}
         {state?.phase === "mistakes" && cursor && (
           <>
             <h2>错词汇总</h2>

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Prisma } from "@prisma/client";
 
 test("configured teacher assessments through the study routes", async t => {
   const workspace = await mkdtemp(join(tmpdir(), "teacher-assessments-"));
@@ -74,6 +75,185 @@ test("configured teacher assessments through the study routes", async t => {
     return { action: "answer", answer: passed ? meaning : card.options.find(option => option !== meaning), ...ref(card) };
   }
 
+  function faultTransactions(t, fault, afterCommit = () => {}) {
+    const transaction = db.$transaction.bind(db);
+    t.after(() => { db.$transaction = transaction; });
+    db.$transaction = async (work, options) => {
+      let claimed = false;
+      let saved = false;
+      const result = await transaction(tx => work(new Proxy(tx, {
+        get(client, key) {
+          if (!["word", "studyQuestion", "learnRoundQuestion"].includes(key)) return client[key];
+          const delegate = client[key];
+          return new Proxy(delegate, {
+            get(model, operation) {
+              return (...args) => {
+                fault(key, operation, args[0]);
+                if (key === "learnRoundQuestion" && args[0]?.data?.retryState === "claimed") claimed = true;
+                if (key === "learnRoundQuestion" && args[0]?.data?.questionId) saved = true;
+                return model[operation](...args);
+              };
+            },
+          });
+        },
+      })), options);
+      afterCommit({ claimed, saved });
+      return result;
+    };
+  }
+  const temporary = () => new Prisma.PrismaClientKnownRequestError("temporary test database failure", {
+    code: "P1008", clientVersion: "test",
+  });
+  const retry = (id, state, status) => round(id, {
+    action: "retry-question", ...cursor(state), roundQuestionId: state.roundQuestionId,
+  }, status);
+
+  await t.test("temporary failure offers one retry and later fallback save failure preserves the question slot", async t => {
+    const id = "retry-fallback";
+    const version = "retry-limited";
+    const wordId = "retry-no-distractor";
+    await db.word.create({ data: { id: wordId, spelling: wordId, meaning: "retry definition", meaningEn: "retry definition" } });
+    await db.teacherBookVersion.create({ data: {
+      bookId: "test-book", version, bookTitle: "Retry", words: { create: { wordId, position: 1 } },
+    } });
+    await publish(id, ["choice", "self-assessment"], id, { version });
+    t.mock.method(Math, "random", () => 0.75);
+    let failChoice = true;
+    let failFallback = true;
+    let normalSelfAttempts = 0;
+    faultTransactions(t, (model, operation, args) => {
+      if (model === "word" && operation === "findMany" && args?.where?.meaningEn && failChoice) {
+        failChoice = false;
+        throw temporary();
+      }
+      if (model !== "studyQuestion" || operation !== "create" || args.data.assessmentMethod !== "self-assessment") return;
+      if (!args.data.assessmentFallback) {
+        normalSelfAttempts++;
+        throw temporary();
+      }
+      if (failFallback) throw temporary();
+    });
+    const first = await start(id);
+    assert.equal(first.phase, "question-unavailable");
+    assert.equal(first.canRetry, true);
+    assert.deepEqual(await round(id), first);
+    const paused = await retry(id, first);
+    assert.equal(paused.phase, "question-unavailable");
+    assert.equal(paused.canRetry, false);
+    assert.equal(paused.roundQuestionId, first.roundQuestionId);
+    assert.equal(normalSelfAttempts, 1);
+    assert.deepEqual(await round(id), paused);
+    failFallback = false;
+    const saved = await round(id);
+    assert.equal(saved.phase, "test");
+    assert.equal(saved.position, 1);
+    assert.equal(saved.card.mode, "self-assessment");
+    assert.deepEqual(ref((await retry(id, first)).card), ref(saved.card));
+    const answer = await prepareAnswer(id, saved.card);
+    await round(id, answer);
+    assert.equal((await round(id, answer)).phase, "replayed-answer");
+    assert.deepEqual(await progress(id), { [id]: 1 });
+  });
+
+  await t.test("answer settlement survives failure preparing the next question", async t => {
+    const id = "answer-before-failure";
+    await publish(id, "self-assessment", id, { wordCount: 2 });
+    let failNext = false;
+    faultTransactions(t, (model, operation) => {
+      if (failNext && model === "studyQuestion" && operation === "create") throw temporary();
+    });
+    const first = await start(id);
+    const answer = await prepareAnswer(id, first.card);
+    failNext = true;
+    const paused = await round(id, answer);
+    assert.equal(paused.phase, "question-unavailable");
+    assert.equal(paused.completed, 1);
+    assert.equal(paused.todayLearned, 1);
+    assert.deepEqual(await progress(id), { [id]: 1 });
+    const replay = await round(id, answer);
+    assert.equal(replay.result.completed, 1);
+    assert.equal(replay.result.dueOn, "2026-12-16");
+    failNext = false;
+    const second = await retry(id, paused);
+    assert.equal(second.position, 2);
+    assert.notEqual(second.card.questionId, first.card.questionId);
+    assert.deepEqual(ref((await round(id)).card), ref(second.card));
+    assert.deepEqual((await round(id, answer)).result, replay.result);
+  });
+
+  await t.test("an interrupted claim resumes the same candidate and a stale retry leaves the next question alone", async t => {
+    const id = "claim-before-failure";
+    await publish(id, "self-assessment", id, { wordCount: 2 });
+    let failSave = true;
+    let interrupted = false;
+    let saves = 0;
+    faultTransactions(t, (model, operation) => {
+      if (model === "studyQuestion" && operation === "create") {
+        saves++;
+        if (failSave) throw temporary();
+      }
+    }, ({ claimed }) => {
+      if (claimed && !interrupted) {
+        interrupted = true;
+        throw new Error("test disconnect after commit");
+      }
+    });
+    const first = await start(id);
+    await assert.rejects(retry(id, first), /disconnect after commit/);
+    assert.equal(saves, 1);
+    failSave = false;
+    const recovered = await round(id);
+    assert.equal(recovered.card.mode, "self-assessment");
+    assert.equal(saves, 2);
+    assert.deepEqual(ref((await retry(id, first)).card), ref(recovered.card));
+    const second = await round(id, await prepareAnswer(id, recovered.card));
+    assert.equal(second.position, 2);
+    const old = await retry(id, first);
+    assert.equal(old.phase, "replayed-answer");
+    assert.equal(old.result.completed, 1);
+    assert.deepEqual((await round(id)).card, second.card);
+    assert.equal(saves, 3);
+  });
+
+  await t.test("two tabs can replay the same retry without creating two questions", async t => {
+    const id = "same-retry";
+    await publish(id, "self-assessment");
+    let saves = 0;
+    faultTransactions(t, (model, operation) => {
+      if (model === "studyQuestion" && operation === "create" && ++saves === 1) throw temporary();
+    });
+    const paused = await start(id);
+    await retry("race", paused, 409);
+    const [left, right] = await Promise.all([retry(id, paused), retry(id, paused)]);
+    assert.deepEqual(left.card, right.card);
+    assert.equal(saves, 2);
+    assert.equal(left.completed, 0);
+    assert.deepEqual(ref((await round(id)).card), ref(left.card));
+  });
+
+  await t.test("a lost response after saving returns the same card and never reruns the draw", async t => {
+    const id = "saved-response-lost";
+    await publish(id, ["choice", "self-assessment"]);
+    const random = t.mock.method(Math, "random", () => 0.75);
+    let lost = false;
+    let writes = 0;
+    faultTransactions(t, (model, operation) => {
+      if (model === "studyQuestion" && operation === "create") writes++;
+    }, ({ saved }) => {
+      if (saved && !lost) {
+        lost = true;
+        throw new Error("test disconnect after saving");
+      }
+    });
+    await assert.rejects(start(id), /disconnect after saving/);
+    const recovered = await round(id);
+    assert.equal(recovered.position, 1);
+    assert.equal(recovered.card.mode, "choice");
+    assert.deepEqual((await round(id)).card, recovered.card);
+    assert.equal(writes, 1);
+    assert.equal(random.mock.callCount(), 1);
+  });
+
   await t.test("choice and self-assessment are honored and complete the task", async () => {
     for (const method of ["self-assessment", "choice"]) {
       await publish(method, method);
@@ -121,29 +301,27 @@ test("configured teacher assessments through the study routes", async t => {
     t.mock.method(Math, "random", () => 0.75);
     let state = await start(id);
     assert.equal(state.roundTotal, 2);
-    const attempts = await db.learnRoundQuestion.findMany({
-      where: { sessionId: state.sessionId }, include: { question: true },
-    });
-    const alternative = attempts.find(attempt => attempt.question.assessmentFallback === false);
-    const fallback = attempts.find(attempt => attempt.question.assessmentFallback === true);
-    assert.equal(alternative.question.assessmentMethod, "self-assessment");
-    assert.deepEqual(alternative.candidateOrder, ["choice", "self-assessment"]);
-    assert.equal(alternative.candidateIndex, 1);
-    assert.equal(fallback.question.assessmentMethod, "self-assessment");
-    assert.deepEqual(fallback.candidateOrder, ["choice"]);
-    assert.equal(fallback.candidateIndex, 1);
-
+    const fallbackFlags = [];
     while (state.phase === "test") {
       const { card } = state;
       assert.equal(card.mode, "self-assessment");
+      const attempt = await db.learnRoundQuestion.findUniqueOrThrow({
+        where: { questionId: card.questionId }, include: { question: true },
+      });
+      const fallback = attempt.question.assessmentFallback;
+      fallbackFlags.push(fallback);
+      assert.equal(attempt.question.assessmentMethod, "self-assessment");
+      assert.deepEqual(attempt.candidateOrder, fallback ? ["choice"] : ["choice", "self-assessment"]);
+      assert.equal(attempt.candidateIndex, 1);
       const resumed = await round(id);
       assert.deepEqual(ref(resumed.card), ref(card));
       assert.equal(resumed.card.mode, card.mode);
       const before = await progress(id);
       await round(id, { action: "reveal", ...ref(card) });
       assert.deepEqual(await progress(id), before);
-      state = await round(id, { action: "self-assess", ...ref(card), passed: card.questionId === alternative.questionId });
+      state = await round(id, { action: "self-assess", ...ref(card), passed: !fallback });
     }
+    assert.deepEqual(fallbackFlags.sort(), [false, true]);
     assert.deepEqual(await progress(id), { "available-alternative": 1, "requires-fallback": 0 });
     assert.equal(state.completed, 0);
     state = await start(id, await round(id, { action: "continue", ...cursor(state) }));

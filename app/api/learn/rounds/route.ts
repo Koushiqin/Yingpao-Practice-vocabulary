@@ -1,4 +1,5 @@
 import { withStudent } from "../../../../lib/student-identity";
+import { isTemporaryQuestionError } from "../../../../lib/assessment-questions";
 import type { LearnRoundAction } from "../../../../lib/learn-rounds-contract";
 import { runLearnRound } from "../../../../lib/learn-rounds";
 import { LearningError } from "../../../../lib/sessions";
@@ -9,13 +10,18 @@ function actionFrom(value: unknown): LearnRoundAction | null {
   if (action === "resume") return { action };
   if (action === "continue-autonomous" && !("sessionId" in value)) return { action };
 
-  if (action === "visit" || action === "start-test" || action === "continue" || action === "next-group" || action === "continue-autonomous") {
+  if (action === "visit" || action === "start-test" || action === "continue" || action === "next-group"
+    || action === "continue-autonomous" || action === "retry-question") {
     if (!("sessionId" in value) || typeof value.sessionId !== "string" || !value.sessionId
       || !("round" in value) || typeof value.round !== "number" || !Number.isSafeInteger(value.round) || value.round < 1
       || !("revision" in value) || typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 0) {
       return null;
     }
     const cursor = { sessionId: value.sessionId, round: value.round, revision: value.revision };
+    if (action === "retry-question") {
+      return "roundQuestionId" in value && typeof value.roundQuestionId === "string" && value.roundQuestionId
+        ? { action, ...cursor, roundQuestionId: value.roundQuestionId } : null;
+    }
     if (action !== "visit") return { action, ...cursor };
     return "itemId" in value && typeof value.itemId === "string" && value.itemId
       ? { action, ...cursor, itemId: value.itemId } : null;
@@ -48,6 +54,13 @@ async function handleRound(request: Request, userId: string) {
   }
 }
 
-export function POST(request: Request) {
-  return withStudent(request, (userId) => handleRound(request, userId));
+export async function POST(request: Request) {
+  try {
+    return await withStudent(request, (userId) => handleRound(request, userId));
+  } catch (error) {
+    if (isTemporaryQuestionError(error)) {
+      return Response.json({ message: "暂时无法出题，请稍后继续" }, { status: 503 });
+    }
+    throw error;
+  }
 }

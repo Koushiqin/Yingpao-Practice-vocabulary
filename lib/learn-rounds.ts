@@ -1,6 +1,6 @@
-import type { LearnRound, Prisma } from "@prisma/client";
+import type { LearnRound, LearnRoundQuestion, Prisma } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
-import { assessmentCandidates, buildConfiguredAssessmentQuestion } from "./assessment-questions";
+import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError } from "./assessment-questions";
 import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundTestCard } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
@@ -43,6 +43,7 @@ type TestEntry = {
   questionId: string | null;
   question: RoundMember["question"];
   assessment: Assessment | null;
+  roundQuestion?: LearnRoundQuestion;
 };
 
 function testOrder(members: RoundMember[]) {
@@ -51,6 +52,7 @@ function testOrder(members: RoundMember[]) {
     if (item.assessments.length) {
       return item.assessments.flatMap(assessment => assessment.questions.map(entry => ({
         item, itemId, assessment, position: entry.position, questionId: entry.questionId, question: entry.question,
+        roundQuestion: entry,
       })));
     }
     return testPosition === null ? [] : [{ item, itemId, position: testPosition, questionId, question, assessment: null }];
@@ -88,7 +90,14 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     const order = testOrder(members);
     const index = order.findIndex(member => !member.question?.submission);
     const member = order[index];
-    if (!member?.question) return conflict();
+    if (!member?.question) {
+      const pending = member?.roundQuestion;
+      if (!pending?.candidateOrder) return conflict();
+      return {
+        ...common, phase: "question-unavailable", position: index + 1, roundTotal: order.length,
+        roundQuestionId: pending.id, canRetry: pending.questionPause === "retry" && pending.retryState === "unused",
+      };
+    }
     const { item, question } = member;
     const options = readOptions(question.options);
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
@@ -164,27 +173,29 @@ async function startTest(tx: Tx, userId: string, round: LearnRound, members: Rou
   const order = shuffle(available.flatMap(member => {
     const assessments: Array<Assessment | null> = member.item.assessments.length
       ? member.item.assessments.filter(assessment => !assessment.passedAt) : [null];
-    return assessments.map(assessment => ({ member, assessment }));
+    return assessments.map(assessment => ({
+      member, assessment, methods: normalizeAssessmentMethods(assessment?.methods ?? undefined),
+    }));
   }));
-  const words = await tx.word.findMany({ where: { id: { in: available.map(member => member.item.wordId) } } });
+  const legacyWords = order.filter(entry => !entry.methods).map(({ member }) => member.item.wordId);
+  const words = legacyWords.length ? await tx.word.findMany({ where: { id: { in: legacyWords } } }) : [];
   const byId = new Map(words.map(word => [word.id, word]));
-  for (const [testPosition, { member, assessment }] of order.entries()) {
+  for (const [testPosition, { member, assessment, methods }] of order.entries()) {
+    if (assessment && methods) {
+      await tx.learnRoundQuestion.create({ data: {
+        sessionId: round.sessionId, round: round.round, position: testPosition,
+        assessmentId: assessment.id, candidateOrder: assessmentCandidates(methods), candidateIndex: 0,
+      } });
+      continue;
+    }
     const word = byId.get(member.item.wordId)!;
-    const methods = normalizeAssessmentMethods(assessment?.methods ?? undefined);
-    const candidateOrder = methods && assessmentCandidates(methods);
-    const build = candidateOrder && await buildConfiguredAssessmentQuestion(tx, userId, word, candidateOrder);
-    if (candidateOrder && !build) throw new LearningError("暂时无法出题，请稍后继续。");
     const question = await tx.studyQuestion.create({
-      data: {
-        itemId: member.itemId,
-        ...(build?.data ?? { options: await questionOptions(tx, userId, word), ...questionContent(word) }),
-      },
+      data: { itemId: member.itemId, options: await questionOptions(tx, userId, word), ...questionContent(word) },
     });
     if (assessment) {
       await tx.learnRoundQuestion.create({ data: {
         sessionId: round.sessionId, round: round.round, position: testPosition,
         assessmentId: assessment.id, questionId: question.id,
-        candidateOrder, candidateIndex: build?.candidateIndex,
       } });
       continue;
     }
@@ -216,8 +227,106 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
 
 type RoundNavigation = Extract<LearnRoundAction, { sessionId: string }>;
 type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
+type RetryAction = Extract<LearnRoundAction, { action: "retry-question" }>;
+type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }>;
+
+async function retryQuestion(tx: Tx, userId: string, input: RetryAction, now: Date): Promise<LearnRoundResponse> {
+  const entry = await tx.learnRoundQuestion.findFirst({
+    where: {
+      id: input.roundQuestionId, sessionId: input.sessionId, round: input.round,
+      state: { session: { userId, kind: "LEARN" } },
+      assessment: { item: { sessionId: input.sessionId } },
+    },
+    include: { state: { include: { session: true } }, question: { include: { submission: true } } },
+  });
+  if (!entry?.candidateOrder || input.revision > entry.state.revision) return conflict();
+  const { question, state } = entry;
+  if (question?.submission) {
+    const result = toAnswerResult(question.submission, question);
+    return { phase: "replayed-answer", result, ...(state.session.active && { state: await readState(tx, userId, state, now) }) };
+  }
+  if (!state.session.active || state.round !== input.round || state.phase !== "test") return conflict();
+  const current = testOrder(await membersFor(tx, state)).find(row => !row.question?.submission);
+  if (current?.roundQuestion?.id !== entry.id) return conflict();
+  if (question || entry.retryState !== "unused") return readState(tx, userId, state, now);
+  if (input.revision !== state.revision || entry.questionPause !== "retry") return conflict();
+  const claimed = await tx.learnRoundQuestion.updateMany({
+    where: { id: entry.id, questionId: null, questionPause: "retry", retryState: "unused" },
+    data: { questionPause: null, retryState: "claimed" },
+  });
+  if (claimed.count !== 1) return conflict();
+  return readState(tx, userId, state, now);
+}
+
+async function advanceQuestionCandidate(tx: Tx, entry: LearnRoundQuestion, exhausted: boolean, temporary: boolean) {
+  const pause = temporary && entry.retryState === "unused" ? "retry" : exhausted ? "later" : null;
+  await tx.learnRoundQuestion.updateMany({
+    where: {
+      id: entry.id, questionId: null, candidateIndex: entry.candidateIndex,
+      retryState: entry.retryState, questionPause: entry.questionPause,
+      assessment: { item: { skipped: false } },
+      state: { round: entry.round, phase: "test", session: { active: true } },
+    },
+    data: {
+      questionPause: pause,
+      ...(pause === null && { candidateIndex: { increment: 1 } }),
+      ...(entry.retryState === "claimed" && { retryState: "finished" }),
+    },
+  });
+}
+
+async function generatePendingQuestion(userId: string, pending: PendingQuestion, resumeLater: boolean): Promise<LearnRoundState> {
+  for (;;) {
+    let attempt: { entry: LearnRoundQuestion; exhausted: boolean } | undefined;
+    try {
+      const result = await inStudyTransaction(userId, async (tx, now) => {
+        const round = await tx.learnRound.findFirst({
+          where: { sessionId: pending.sessionId, session: { userId, active: true } },
+        });
+        if (!round) return conflict();
+        const view = await readState(tx, userId, round, now);
+        if (view.phase !== "question-unavailable" || view.roundQuestionId !== pending.roundQuestionId) return view;
+        const entry = await tx.learnRoundQuestion.findUniqueOrThrow({
+          where: { id: pending.roundQuestionId }, include: { assessment: { include: { item: true } } },
+        });
+        if (entry.questionPause === "retry" || (entry.questionPause === "later" && !resumeLater)) return view;
+        // The saved order is already normalized. Do not sort it again on recovery.
+        const order = entry.candidateOrder;
+        const index = entry.candidateIndex;
+        if (!Array.isArray(order) || index === null || index < 0 || index > order.length) return conflict();
+        const exhausted = index === order.length;
+        const method = exhausted ? "self-assessment" : order[index];
+        if (method !== "choice" && method !== "self-assessment") return conflict();
+        attempt = { entry, exhausted };
+        const { item } = entry.assessment;
+        const word = await tx.word.findUniqueOrThrow({ where: { id: item.wordId } });
+        const build = await buildAssessmentQuestion(tx, userId, word, method);
+        if (build.kind === "unavailable") {
+          await advanceQuestionCandidate(tx, entry, exhausted, false);
+          return exhausted ? readState(tx, userId, round, now) : null;
+        }
+        const question = await tx.studyQuestion.create({ data: {
+          itemId: item.id, ...build.data, assessmentMethod: method, assessmentFallback: exhausted,
+        } });
+        await tx.learnRoundQuestion.update({ where: { id: entry.id }, data: {
+          questionId: question.id, questionPause: null,
+          ...(entry.retryState === "claimed" && { retryState: "finished" }),
+        } });
+        return readState(tx, userId, round, now);
+      });
+      if (result) return result;
+    } catch (error) {
+      if (!attempt || !isTemporaryQuestionError(error)) throw error;
+      const { entry, exhausted } = attempt;
+      // A failed write rolls back both the card and its link. Record the attempt in a fresh transaction.
+      await inStudyTransaction(userId, tx => advanceQuestionCandidate(tx, entry, exhausted, true));
+      if (exhausted) resumeLater = false;
+    }
+  }
+}
 
 async function navigateRound(tx: Tx, userId: string, input: RoundNavigation, now: Date) {
+  if (input.action === "retry-question") return retryQuestion(tx, userId, input, now);
   const session = await tx.studySession.findFirst({
     where: { userId, kind: "LEARN", id: input.sessionId }, include: { roundState: true },
   });
@@ -323,12 +432,16 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   return readState(tx, userId, await updateRound(tx, round, { phase }), now);
 }
 
-export function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
-  return inStudyTransaction(userId, (tx, now) => {
+export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
+  const state = await inStudyTransaction(userId, (tx, now) => {
     if ("sessionId" in input) return navigateRound(tx, userId, input, now);
     if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
     return resume(tx, userId, now, input.action === "continue-autonomous");
   });
+  // Persist the round order or previous answer before generating the next question.
+  return state.phase === "question-unavailable" && !state.canRetry
+    ? generatePendingQuestion(userId, state, input.action === "resume")
+    : state;
 }
 
 export async function updateRoundAfterRemoval(tx: Tx, round: LearnRound) {

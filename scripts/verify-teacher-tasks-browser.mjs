@@ -9,8 +9,8 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const ids = { alice: "acceptance-alice", bob: "acceptance-bob" };
-const tokens = { alice: randomUUID(), bob: randomUUID(), publisher: randomUUID() };
+const ids = { alice: "acceptance-alice", bob: "acceptance-bob", carol: "acceptance-carol" };
+const tokens = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), publisher: randomUUID() };
 const task = {
   taskId: "acceptance-shanghai-pair", bookId: "acceptance-book", version: "fixture-v1",
   startPosition: 1, wordCount: 2, plannedDays: 1, startDay: "2026-12-11",
@@ -47,7 +47,8 @@ async function prepare({ workspace, database }) {
     ["  const identity = await hostStudentResolvers.getStore()?.(request);",
       "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
       + "  const fixtureId = token === " + JSON.stringify(tokens.alice) + " ? " + JSON.stringify(ids.alice)
-      + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob) + " : undefined;\n"
+      + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob)
+      + " : token === " + JSON.stringify(tokens.carol) + " ? " + JSON.stringify(ids.carol) + " : undefined;\n"
       + "  const identity = fixtureId ? { hostStudentId: fixtureId } : await hostStudentResolvers.getStore()?.(request);"],
   ]);
   await replaceInStage(join(workspace, "lib", "host-teacher-tasks.ts"), [
@@ -169,6 +170,63 @@ async function verifyLostAnswerResponse({ workspace, database }, browser, { page
   console.log("答题响应丢失恢复通过：重提第一题恢复到第二题，教师任务进度与复习排期各结算一次。");
 }
 
+async function verifyConfiguredOverlap({ workspace, database }, browser, { page, sync, round, switchStudent }) {
+  browser.setScenario("同一词的两项考核按任务和词分别结算");
+  await writeFile(join(workspace, "acceptance-clock"), start);
+  const word = vocabulary[0];
+  for (const [suffix, method] of [["a", "choice"], ["b", "self-assessment"]]) {
+    const taskId = "acceptance-config-" + suffix;
+    assert.deepEqual(await sync({
+      ...task, taskId, studentIds: [ids.carol], wordCount: 1, assessmentMethods: [method],
+    }), { taskId });
+  }
+  await switchStudent("carol");
+  await browser.navigate("/teacher-tasks");
+  await browser.visible("今日计划 1 词，尚未开始");
+  await browser.navigate("/learn");
+  const readRound = () => round(undefined, "carol");
+  await browseAndStartRound(browser, readRound, card => assert.equal(card.wordId, word.id));
+  for (let position = 1; position <= 2; position++) {
+    const state = await readRound();
+    assert.equal(state.card.wordId, word.id);
+    assert.equal(state.position, position);
+    assert.equal(state.roundTotal, 2);
+    await browser.visible(`测试 ${position} / 2`);
+    if (state.card.mode === "choice") await browser.click(word.meaning);
+    else {
+      await browser.click("揭晓释义");
+      await browser.click("没想起来");
+    }
+    if (position === 1) await browser.visible("测试 2 / 2");
+  }
+  await browser.visible("错词汇总");
+  assert.equal((await readRound()).completed, 0);
+  const partial = await page("/teacher-tasks", "carol");
+  assert.match(partial, /1 \/ 1 词，剩余 0 词/);
+  assert.match(partial, /0 \/ 1 词，剩余 1 词/);
+  assert.match(await page("/", "carol"), /今日已学 <strong>0<\/strong>/);
+  await browser.click("继续学习");
+  await browser.visible("学习 1 / 1");
+  await browseAndStartRound(browser, readRound);
+  const remaining = await readRound();
+  assert.equal(remaining.roundTotal, 1);
+  assert.equal(remaining.card.mode, "self-assessment");
+  await passRound(browser, readRound, meanings);
+  assert.equal((await readRound()).completed, 1);
+  assert.equal((await page("/teacher-tasks", "carol")).match(/1 \/ 1 词，剩余 0 词/g)?.length, 2);
+  assert.match(await page("/", "carol"), /今日已学 <strong>1<\/strong>/);
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    assert.equal(db.prepare(`
+      SELECT "dueOn" FROM "WordProgress"
+      WHERE "wordId" = ? AND "userId" = (SELECT "id" FROM "User" WHERE "hostStudentId" = ?)
+    `).get(word.id, ids.carol)?.dueOn, "2026-12-12");
+  } finally {
+    db.close();
+  }
+  console.log("已通过重叠教师任务验收，包含独立计分、错题续做、今日已学与复习排期。");
+}
+
 async function verifyFlow({ origin, workspace, database }, browser) {
   const { request, page, post, sync } = transport(origin);
   const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
@@ -280,6 +338,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await browser.navigate("/learn");
     await browser.visible("今日学习完成");
     await verifyLostAnswerResponse({ workspace, database }, browser, { page, post, sync, round, switchStudent });
+    await verifyConfiguredOverlap({ workspace, database }, browser, { page, sync, round, switchStudent });
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }

@@ -5,6 +5,7 @@ export type LearnRoundCursor = { sessionId: string; round: number; revision: num
 export type LearnRoundAction =
   | { action: "resume" | "continue-autonomous" }
   | ({ action: "visit"; itemId: string } & LearnRoundCursor)
+  | ({ action: "retry-question"; roundQuestionId: string } & LearnRoundCursor)
   | ({ action: "start-test" | "continue" | "next-group" | "continue-autonomous" } & LearnRoundCursor)
   | RevealInput
   | AnswerInput;
@@ -30,6 +31,8 @@ export type LearnRoundState =
   | (RoundProgress & { phase: "study"; card: RoundStudyCard; previousItemId: string | null;
       nextItemId: string | null; canStartTest: boolean; position: number; roundTotal: number })
   | (RoundProgress & { phase: "test"; card: RoundTestCard; position: number; roundTotal: number })
+  | (RoundProgress & { phase: "question-unavailable"; roundQuestionId: string; canRetry: boolean;
+      position: number; roundTotal: number })
   | (RoundProgress & { phase: "mistakes"; mistakes: (RevealedAnswer & { wordId: string; spelling: string })[] })
   | (RoundProgress & { phase: "complete" });
 

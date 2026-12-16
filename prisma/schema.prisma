@@ -398,6 +398,17 @@ model StudyAssessmentBatch {
   @@index([batchId])
 }
 
+enum AssessmentRetryState {
+  unused
+  claimed
+  finished
+}
+
+enum AssessmentQuestionPause {
+  retry
+  later
+}
+
 model LearnRoundQuestion {
   id           String @id @default(uuid())
   sessionId    String
@@ -407,6 +418,8 @@ model LearnRoundQuestion {
   questionId   String? @unique
   candidateOrder Json?
   candidateIndex Int?
+  retryState AssessmentRetryState @default(unused)
+  questionPause AssessmentQuestionPause?
   state        LearnRound @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
   assessment   StudyAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
   question     StudyQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
