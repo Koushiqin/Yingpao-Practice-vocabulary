@@ -259,7 +259,7 @@ async function retryQuestion(tx: Tx, userId: string, input: RetryAction, now: Da
 }
 
 async function advanceQuestionCandidate(tx: Tx, entry: LearnRoundQuestion, exhausted: boolean, temporary: boolean) {
-  const pause = temporary && entry.retryState === "unused" ? "retry" : exhausted ? "later" : null;
+  const pause = exhausted ? "later" : temporary && entry.retryState === "unused" ? "retry" : null;
   await tx.learnRoundQuestion.updateMany({
     where: {
       id: entry.id, questionId: null, candidateIndex: entry.candidateIndex,

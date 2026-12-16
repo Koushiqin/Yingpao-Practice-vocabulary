@@ -167,6 +167,20 @@ async function verifyLostAnswerResponse({ workspace, database }, browser, { page
   } finally {
     db.close();
   }
+  browser.setScenario("另一标签页完成并离开旧组后，重新提交旧题可恢复进度");
+  const secondCard = second.card;
+  if (secondCard.mode === "self-assessment") {
+    await browser.click("揭晓释义");
+    await browser.visible(meanings[secondCard.spelling]);
+  }
+  const otherTabAnswer = secondCard.mode === "choice"
+    ? { action: "answer", ...refs(secondCard), answer: meanings[secondCard.spelling] }
+    : { action: "self-assess", ...refs(secondCard), passed: true };
+  const completed = await round(otherTabAnswer, "bob");
+  assert.equal(completed.phase, "complete");
+  await round({ action: "next-group", ...cursor(completed) }, "bob");
+  await browser.click(secondCard.mode === "choice" ? meanings[secondCard.spelling] : "想起来了");
+  await browser.visible("今日学习完成");
   console.log("答题响应丢失恢复通过：重提第一题恢复到第二题，教师任务进度与复习排期各结算一次。");
 }
 

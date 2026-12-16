@@ -75,9 +75,11 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
     if (inFlight.current || leavingPage.current) return;
     setError("");
     setPending(true);
-    inFlight.current = postStudy<LearnRoundResponse>(endpoint, input).then(data => {
-      const nextState = data.phase === "replayed-answer" ? data.state : data;
-      if (nextState) setState(nextState);
+    inFlight.current = postStudy<LearnRoundResponse>(endpoint, input).then(async data => {
+      const nextState = data.phase === "replayed-answer"
+        ? data.state ?? await postStudy<LearnRoundState>(endpoint, { action: "resume" })
+        : data;
+      setState(nextState);
       return true;
     }).catch(failure => {
       setError(failure instanceof Error ? failure.message : "学习请求失败，请重试。");

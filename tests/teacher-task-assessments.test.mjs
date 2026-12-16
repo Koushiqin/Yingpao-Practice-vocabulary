@@ -181,6 +181,32 @@ test("configured teacher assessments through the study routes", async t => {
     assert.deepEqual((await round(id, answer)).result, replay.result);
   });
 
+  await t.test("fallback save failure offers later recovery even without a previous manual retry", async t => {
+    const id = "fallback-no-retry";
+    const version = "fallback-no-choice";
+    const wordId = "fallback-lone-definition";
+    await db.word.create({ data: { id: wordId, spelling: wordId, meaning: "unique zh", meaningZh: "unique zh" } });
+    await db.teacherBookVersion.create({ data: {
+      bookId: "test-book", version, bookTitle: id, words: { create: { wordId, position: 1 } },
+    } });
+    await publish(id, "choice", id, { version });
+    let failFallback = true;
+    faultTransactions(t, (model, operation, args) => {
+      if (failFallback && model === "studyQuestion" && operation === "create" && args.data.assessmentFallback) {
+        throw temporary();
+      }
+    });
+    const paused = await start(id);
+    assert.equal(paused.phase, "question-unavailable");
+    assert.equal(paused.canRetry, false);
+    assert.deepEqual(await round(id), paused);
+    await retry(id, paused, 409);
+    failFallback = false;
+    const recovered = await round(id);
+    assert.equal(recovered.card.mode, "self-assessment");
+    assert.equal(recovered.position, paused.position);
+  });
+
   await t.test("an interrupted claim resumes the same candidate and a stale retry leaves the next question alone", async t => {
     const id = "claim-before-failure";
     await publish(id, "self-assessment", id, { wordCount: 2 });
