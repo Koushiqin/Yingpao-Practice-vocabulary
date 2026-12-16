@@ -89,6 +89,21 @@ npm.cmd run verify:12
 
 运行 `node --env-file=tests/demo.env --import tsx --test tests/assessment-grading.test.mjs` 可通过本机回环假服务验证配置、请求与响应行为，无需真实密钥。
 
+## 五题型本机联合验收
+
+四项验收命令使用同一代码候选 `ac507dd921eadfed8270a7bbd825dca87418a964` 和本机 Edge。判分使用本机回环假服务，音频使用测试 MP3。
+
+| 命令 | 结果 |
+| --- | --- |
+| `node scripts/verify-teacher-tasks-browser.mjs` | 退出 0。同组完成五题型和自主词，验证固定选项恢复、听力答案隔离、判分失败后刷新恢复原答案、音频永久不可用后自动换题、错词去重、次轮补考、五项任务结算及次日复习 |
+| `node scripts/verify-teacher-assessment-entry.mjs` | 退出 0。根路径和 `/vocabulary` 各通过旧入口跳转、已开旧组继续作答两项 |
+| `npm.cmd run verify:12` | 八个阶段全部通过。类型检查、6 项重置测试、两条基路径各 176 项回归，以及两条基路径的主流程与 XLSX 浏览器验收均通过。两组回归均覆盖已发布旧选择题升级后新开组仍使用动态选项 |
+| `npm.cmd run build` | 退出 0，生产构建通过 |
+
+在临时服务副本中屏蔽联合场景的待判分恢复数据时，浏览器在「刷新后恢复原答案」断言处失败。最终候选已移除故障注入。独立终审发现超长输入可能锁住原答案，以及远程明文 HTTP 可能暴露凭据。最终候选在保存前限制填空每栏最多 500 个字符，并要求远程判分 URL 使用 HTTPS。两项回归均先失败后通过。
+
+功能工作树的 `.superpowers/sdd/2026-12-16-teacher-task-five-assessment-methods/` 保存四份 `task-06-final-*.log`，以及联合场景截图 `task-06-final-five-methods.png`。双路径截图保存于 `.superpowers/verify-12/2026-12-16T12-40-58-097Z-54788/screenshots/`。
+
 ## 真实宿主验收
 
 等 Task 02B 留下真实验收记录后，使用其宿主版本、身份和授权契约、同步响应契约及经核对的正式词书版本。约定目标数据库、测试环境和迁移方式后，在验证库内演练。保留经过脱敏的环境、版本及结果记录。
