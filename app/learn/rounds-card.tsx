@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundAnswerFeedback, RoundStudyCard } from "../../lib/learn-rounds-contract";
+import {
+  parseQuestionRecovery, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState,
+  type QuestionRecovery, type RoundAnswerFeedback, type RoundStudyCard,
+} from "../../lib/learn-rounds-contract";
 import type { RevealedAnswer } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
-import { postStudy } from "../../lib/study-client";
+import { postStudy, StudyRequestError } from "../../lib/study-client";
 import { LearningCard } from "./learning-card";
 
 const annotationNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
@@ -67,6 +70,23 @@ function feedbackForRound(state?: LearnRoundState, feedback?: RoundAnswerFeedbac
     ? feedback : undefined;
 }
 
+function readRecovery(key: string) {
+  try {
+    return parseQuestionRecovery(JSON.parse(sessionStorage.getItem(key) ?? "null"));
+  } catch {
+    return null;
+  }
+}
+
+function saveRecovery(key: string, recovery: QuestionRecovery | null) {
+  try {
+    if (recovery) sessionStorage.setItem(key, JSON.stringify(recovery));
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Same-page recovery also has an in-memory copy when storage is unavailable.
+  }
+}
+
 export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: string; legacyEndpoint: string; demo: boolean }) {
   const router = useRouter();
   const [{ state, feedback }, setView] = useState<{ state?: LearnRoundState; feedback?: RoundAnswerFeedback }>({});
@@ -75,12 +95,16 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
   const [error, setError] = useState("");
   const inFlight = useRef<Promise<boolean> | null>(null);
   const leavingPage = useRef(false);
+  const recoveryContext = useRef<QuestionRecovery | null>(null);
 
   const send = useCallback((input: LearnRoundAction) => {
     if (inFlight.current || leavingPage.current) return;
     setError("");
     setPending(true);
-    inFlight.current = postStudy<LearnRoundResponse>(endpoint, input).then(async data => {
+    const recoveryKey = `vocabulary:question-recovery:${endpoint}`;
+    const recovery = input.action === "resume" ? recoveryContext.current ?? readRecovery(recoveryKey) : null;
+    const request: LearnRoundAction = recovery ? { action: "recover-question", ...recovery } : input;
+    inFlight.current = postStudy<LearnRoundResponse>(endpoint, request).then(async data => {
       if (data.phase === "replayed-answer" && !data.state) {
         setView(current => ({
           ...current,
@@ -90,12 +114,22 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
       const nextState = data.phase === "replayed-answer"
         ? data.state ?? await postStudy<LearnRoundState>(endpoint, { action: "resume" })
         : data;
+      const nextRecovery = nextState.phase === "question-unavailable" ? nextState.questionRecovery : undefined;
+      if (nextRecovery || recovery) {
+        recoveryContext.current = nextRecovery ?? null;
+        saveRecovery(recoveryKey, recoveryContext.current);
+      }
       setView(current => ({
         state: nextState,
         feedback: feedbackForRound(nextState, data.answerFeedback) ?? feedbackForRound(nextState, current.feedback),
       }));
       return true;
     }).catch(failure => {
+      if (recovery && failure instanceof StudyRequestError && failure.code === "question-recovery-expired") {
+        recoveryContext.current = null;
+        saveRecovery(recoveryKey, null);
+        setView({});
+      }
       setError(failure instanceof Error ? failure.message : "学习请求失败，请重试。");
       return false;
     }).finally(() => {
@@ -135,6 +169,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
   const plan = state?.dailyPlan;
   const showPlanResult = state?.phase === "empty" || state?.phase === "complete";
   const unplannedDemo = demo && plan?.status === "no-plan";
+  const rereadQuestion = state?.phase === "question-unavailable" && !!state.questionRecovery;
 
   return (
     <section className="book-card study-sheet" aria-busy={pending} data-session-id={active?.sessionId}>
@@ -205,9 +240,11 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
           <div className="notice">
             <p>测试 {state.position} / {state.roundTotal}</p>
             <p role="status">{state.canRetry ? "暂时无法出题，请重试。" : "暂时无法出题，请稍后继续"}</p>
-            <button type="button" disabled={disabled} onClick={() => send(state.canRetry
-              ? { action: "retry-question", ...cursor, roundQuestionId: state.roundQuestionId }
-              : { action: "resume" })}>{state.canRetry ? "重试" : "稍后继续"}</button>
+            {(!rereadQuestion || !error) && (
+              <button type="button" disabled={disabled} onClick={() => send(state.canRetry
+                ? { action: "retry-question", ...cursor, roundQuestionId: state.roundQuestionId }
+                : { action: "resume" })}>{state.canRetry ? "重试" : rereadQuestion ? "重新读取进度" : "稍后继续"}</button>
+            )}
           </div>
         )}
         {state?.phase === "mistakes" && cursor && (

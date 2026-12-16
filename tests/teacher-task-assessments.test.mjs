@@ -107,6 +107,106 @@ test("configured teacher assessments through the study routes", async t => {
   const retry = (id, state, status) => round(id, {
     action: "retry-question", ...cursor(state), roundQuestionId: state.roundQuestionId,
   }, status);
+  const recover = (id, snapshot, status) => round(id, { action: "recover-question", ...snapshot }, status);
+
+  await t.test("a temporary read failure pauses the original candidate until its one manual retry", async t => {
+    const id = "read-before-generation";
+    await publish(id, ["choice", "self-assessment"]);
+    t.mock.method(Math, "random", () => 0.75);
+    let failRead = true;
+    let claims = 0;
+    const builds = [];
+    faultTransactions(t, (model, operation, args) => {
+      if (model === "learnRoundQuestion" && operation === "findUniqueOrThrow" && failRead) {
+        failRead = false;
+        throw temporary();
+      }
+      if (model === "studyQuestion" && operation === "create") {
+        builds.push(args.data.assessmentMethod);
+        assert.equal(claims, 1);
+        if (args.data.assessmentMethod === "choice") throw temporary();
+      }
+    }, ({ claimed }) => { if (claimed) claims++; });
+    const paused = await start(id);
+    assert.equal(paused.phase, "question-unavailable");
+    assert.equal(paused.position, 1);
+    assert.equal(paused.canRetry, true);
+    assert.deepEqual(await round(id), paused);
+    assert.deepEqual(builds, []);
+    failRead = true;
+    const interrupted = await retry(id, paused);
+    assert.equal(interrupted.roundQuestionId, paused.roundQuestionId);
+    assert.equal(interrupted.canRetry, false);
+    assert.equal(claims, 1);
+    assert.deepEqual(builds, []);
+    const saved = await round(id);
+    assert.equal(saved.card.mode, "self-assessment");
+    assert.deepEqual(builds, ["choice", "self-assessment"]);
+    assert.deepEqual(ref((await round(id)).card), ref(saved.card));
+    assert.deepEqual(ref((await retry(id, paused)).card), ref(saved.card));
+    assert.equal(claims, 1);
+  });
+
+  await t.test("a failed read and pause write preserve feedback and recover only the captured candidate", async t => {
+    const id = "read-and-pause-unavailable";
+    await publish(id, ["choice", "self-assessment"], id, { wordCount: 3 });
+    t.mock.method(Math, "random", () => 0.75);
+    let unavailable = false;
+    let builds = 0;
+    let claims = 0;
+    faultTransactions(t, (model, operation, args) => {
+      if (unavailable && model === "learnRoundQuestion" && (operation === "findUniqueOrThrow"
+        || (operation === "updateMany" && args.data.questionPause === "retry"))) throw temporary();
+      if (model === "studyQuestion" && operation === "create") builds++;
+    }, ({ claimed }) => { if (claimed) claims++; });
+    const first = await start(id);
+    const answer = await prepareAnswer(id, first.card);
+    unavailable = true;
+    const blocked = await round(id, answer);
+    assert.equal(blocked.phase, "question-unavailable");
+    assert.equal(blocked.canRetry, false);
+    assert.equal(blocked.position, 2);
+    assert.deepEqual(blocked.answerFeedback, {
+      ...ref(first.card), sessionId: first.sessionId, round: 1, position: 1, correct: true,
+    });
+    assert.deepEqual(await progress(id), { [id]: 1 });
+    const snapshot = blocked.questionRecovery;
+    assert.deepEqual(snapshot, {
+      ...cursor(blocked), roundQuestionId: blocked.roundQuestionId, candidateIndex: 0, questionPause: null, retryState: "unused",
+    });
+    await recover(id, snapshot, 503);
+    unavailable = false;
+    await recover("different-student", snapshot, 409);
+    await recover(id, { ...snapshot, candidateIndex: -1 }, 400);
+    const paused = await recover(id, snapshot);
+    assert.equal(paused.roundQuestionId, snapshot.roundQuestionId);
+    assert.equal(paused.position, 2);
+    assert.equal(paused.canRetry, true);
+    assert.equal(paused.questionRecovery, undefined);
+    const where = { id: snapshot.roundQuestionId };
+    for (const data of [
+      { candidateIndex: 0, questionPause: "later" },
+      { candidateIndex: 1, questionPause: null },
+      { candidateIndex: 2, questionPause: "later" },
+    ]) {
+      await db.learnRoundQuestion.update({ where, data });
+      assert.equal((await recover(id, snapshot)).canRetry, false);
+      const entry = await db.learnRoundQuestion.findUniqueOrThrow({ where });
+      assert.equal(entry.candidateIndex, data.candidateIndex);
+      assert.equal(entry.questionPause, data.questionPause);
+      assert.equal(entry.retryState, "unused");
+    }
+    assert.equal(builds, 1);
+    assert.equal(claims, 0);
+    const saved = await round(id);
+    assert.equal(saved.position, 2);
+    assert.deepEqual(ref((await recover(id, snapshot)).card), ref(saved.card));
+    const third = await round(id, await prepareAnswer(id, saved.card));
+    assert.equal(third.position, 3);
+    assert.deepEqual((await recover(id, snapshot)).card, third.card);
+    assert.equal(builds, 3);
+    assert.equal(claims, 0);
+  });
 
   await t.test("temporary failure offers one retry and later fallback save failure preserves the question slot", async t => {
     const id = "retry-fallback";

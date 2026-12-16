@@ -1,7 +1,7 @@
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError } from "./assessment-questions";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, RoundAnswerFeedback, RoundTestCard } from "./learn-rounds-contract";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback, RoundTestCard } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
@@ -12,6 +12,10 @@ import { resetReviewAfterTeacherPass } from "./review";
 import { recordTeacherPass } from "./teacher-task-batches";
 
 type Tx = Prisma.TransactionClient;
+
+// Keep the generation cursor across transactions without serializing it on ordinary responses.
+const pendingCandidate = Symbol("pending candidate");
+type CandidateContext = { [pendingCandidate]?: { recovery: QuestionRecovery; hasConfiguredCandidate: boolean } };
 
 function conflict(): never {
   throw new LearningError(refreshLearningMessage);
@@ -73,7 +77,7 @@ async function progressCounts(tx: Tx, sessionId: string) {
   };
 }
 
-async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): Promise<LearnRoundState> {
+async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): Promise<LearnRoundState & CandidateContext> {
   const members = await membersFor(tx, round);
   const common = {
     sessionId: round.sessionId, round: round.round, revision: round.revision,
@@ -92,10 +96,17 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     const member = order[index];
     if (!member?.question) {
       const pending = member?.roundQuestion;
-      if (!pending?.candidateOrder) return conflict();
+      if (!pending || !Array.isArray(pending.candidateOrder) || pending.candidateIndex === null) return conflict();
       return {
         ...common, phase: "question-unavailable", position: index + 1, roundTotal: order.length,
         roundQuestionId: pending.id, canRetry: pending.questionPause === "retry" && pending.retryState === "unused",
+        [pendingCandidate]: {
+          recovery: {
+            sessionId: round.sessionId, round: round.round, revision: round.revision, roundQuestionId: pending.id,
+            candidateIndex: pending.candidateIndex, questionPause: pending.questionPause, retryState: pending.retryState,
+          },
+          hasConfiguredCandidate: pending.candidateIndex < pending.candidateOrder.length,
+        },
       };
     }
     const { item, question } = member;
@@ -225,10 +236,10 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
   return successor ? readState(tx, userId, successor, now) : emptyState(tx, userId, now);
 }
 
-type RoundNavigation = Extract<LearnRoundAction, { sessionId: string }>;
+type RoundNavigation = Exclude<Extract<LearnRoundAction, { sessionId: string }>, { action: "recover-question" }>;
 type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
 type RetryAction = Extract<LearnRoundAction, { action: "retry-question" }>;
-type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }>;
+type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }> & CandidateContext;
 
 function answerFeedback(
   submission: StudySubmission,
@@ -289,7 +300,39 @@ async function advanceQuestionCandidate(tx: Tx, entry: LearnRoundQuestion, exhau
   });
 }
 
+function recoverPendingQuestion(userId: string, expected: QuestionRecovery): Promise<LearnRoundState> {
+  return inStudyTransaction(userId, async (tx, now) => {
+    const round = await tx.learnRound.findFirst({
+      where: { sessionId: expected.sessionId, session: { userId, kind: "LEARN", active: true } },
+    });
+    if (!round) return conflict();
+    const state = await readState(tx, userId, round, now);
+    const candidate = state[pendingCandidate];
+    if (state.phase !== "question-unavailable" || !candidate?.hasConfiguredCandidate) return state;
+    const current = candidate.recovery;
+    if (current.roundQuestionId !== expected.roundQuestionId || current.round !== expected.round
+      || current.revision !== expected.revision || current.candidateIndex !== expected.candidateIndex
+      || current.questionPause !== expected.questionPause || current.retryState !== expected.retryState
+      || current.questionPause !== null || current.retryState !== "unused") return state;
+
+    const paused = await tx.learnRoundQuestion.updateMany({
+      where: {
+        id: current.roundQuestionId, questionId: null, candidateIndex: current.candidateIndex,
+        retryState: "unused", questionPause: null,
+        state: { phase: "test", round: current.round, revision: current.revision },
+      },
+      data: { questionPause: "retry" },
+    });
+    return paused.count === 1 ? { ...state, canRetry: true } : readState(tx, userId, round, now);
+  });
+}
+
+function unreadableQuestion(state: PendingQuestion, recovery: QuestionRecovery): LearnRoundState {
+  return { ...state, canRetry: false, questionRecovery: recovery };
+}
+
 async function generatePendingQuestion(userId: string, pending: PendingQuestion, resumeLater: boolean): Promise<LearnRoundState> {
+  let confirmed = pending;
   for (;;) {
     let attempt: { entry: LearnRoundQuestion; exhausted: boolean } | undefined;
     try {
@@ -300,6 +343,7 @@ async function generatePendingQuestion(userId: string, pending: PendingQuestion,
         if (!round) return conflict();
         const view = await readState(tx, userId, round, now);
         if (view.phase !== "question-unavailable" || view.roundQuestionId !== pending.roundQuestionId) return view;
+        confirmed = view;
         const entry = await tx.learnRoundQuestion.findUniqueOrThrow({
           where: { id: pending.roundQuestionId }, include: { assessment: { include: { item: true } } },
         });
@@ -330,11 +374,22 @@ async function generatePendingQuestion(userId: string, pending: PendingQuestion,
       });
       if (result) return result;
     } catch (error) {
-      if (!attempt || !isTemporaryQuestionError(error)) throw error;
-      const { entry, exhausted } = attempt;
-      // A failed write rolls back both the card and its link. Record the attempt in a fresh transaction.
-      await inStudyTransaction(userId, tx => advanceQuestionCandidate(tx, entry, exhausted, true));
-      if (exhausted) resumeLater = false;
+      if (!isTemporaryQuestionError(error)) throw error;
+      const recovery = confirmed[pendingCandidate]?.recovery;
+      try {
+        if (attempt) {
+          const { entry, exhausted } = attempt;
+          // A failed write rolls back both the card and its link. Record the attempt in a fresh transaction.
+          await inStudyTransaction(userId, tx => advanceQuestionCandidate(tx, entry, exhausted, true));
+          if (exhausted) resumeLater = false;
+        } else {
+          if (!recovery) throw error;
+          return await recoverPendingQuestion(userId, recovery);
+        }
+      } catch (recoveryError) {
+        if (!recovery || !isTemporaryQuestionError(recoveryError)) throw recoveryError;
+        return unreadableQuestion(confirmed, recovery);
+      }
     }
   }
 }
@@ -453,7 +508,8 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
 }
 
 export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
-  const state = await inStudyTransaction<LearnRoundResponse>(userId, (tx, now) => {
+  if (input.action === "recover-question") return recoverPendingQuestion(userId, input);
+  const state = await inStudyTransaction<LearnRoundResponse & CandidateContext>(userId, (tx, now) => {
     if ("sessionId" in input) return navigateRound(tx, userId, input, now);
     if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
     return resume(tx, userId, now, input.action === "continue-autonomous");

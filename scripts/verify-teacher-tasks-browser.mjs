@@ -9,8 +9,8 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const ids = { alice: "acceptance-alice", bob: "acceptance-bob", carol: "acceptance-carol" };
-const tokens = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), publisher: randomUUID() };
+const ids = { alice: "acceptance-alice", bob: "acceptance-bob", carol: "acceptance-carol", dan: "acceptance-dan" };
+const tokens = { alice: randomUUID(), bob: randomUUID(), carol: randomUUID(), dan: randomUUID(), publisher: randomUUID() };
 const task = {
   taskId: "acceptance-shanghai-pair", bookId: "acceptance-book", version: "fixture-v1",
   startPosition: 1, wordCount: 2, plannedDays: 1, startDay: "2026-12-11",
@@ -48,7 +48,8 @@ async function prepare({ workspace, database }) {
       "  const token = (await cookies()).get(\"vocab-acceptance-student\")?.value;\n"
       + "  const fixtureId = token === " + JSON.stringify(tokens.alice) + " ? " + JSON.stringify(ids.alice)
       + " : token === " + JSON.stringify(tokens.bob) + " ? " + JSON.stringify(ids.bob)
-      + " : token === " + JSON.stringify(tokens.carol) + " ? " + JSON.stringify(ids.carol) + " : undefined;\n"
+      + " : token === " + JSON.stringify(tokens.carol) + " ? " + JSON.stringify(ids.carol)
+      + " : token === " + JSON.stringify(tokens.dan) + " ? " + JSON.stringify(ids.dan) + " : undefined;\n"
       + "  const identity = fixtureId ? { hostStudentId: fixtureId } : await hostStudentResolvers.getStore()?.(request);"],
   ]);
   await replaceInStage(join(workspace, "lib", "host-teacher-tasks.ts"), [
@@ -287,6 +288,63 @@ async function verifyConfiguredOverlap({ workspace, database }, browser, { page,
   console.log("已通过重叠教师任务验收，包含独立计分、错题续做、今日已学与复习排期。");
 }
 
+async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
+  browser.setScenario("暂停写入失败后整页刷新，定向重读原考核项");
+  await sync({ ...task, taskId: "acceptance-recovery-reload", studentIds: [ids.dan], wordCount: 1,
+    assessmentMethods: ["self-assessment"] });
+  await switchStudent("dan");
+  const { identifier } = await browser.command("Page.addScriptToEvaluateOnNewDocument", { source: `(${() => {
+    const send = window.fetch;
+    window.fetch = async (input, init) => {
+      if (typeof input !== "string" || new URL(input, location.href).pathname !== "/api/learn/rounds") return send(input, init);
+      const body = JSON.parse(init.body);
+      const pending = JSON.parse(sessionStorage.getItem("fixture-pending") ?? "null");
+      if (pending) {
+        const requests = JSON.parse(sessionStorage.getItem("fixture-recovery-requests") ?? "[]");
+        requests.push(body);
+        sessionStorage.setItem("fixture-recovery-requests", JSON.stringify(requests));
+        if (body.action === "recover-question" && requests.length === 2) {
+          const { questionRecovery, ...state } = pending;
+          return Response.json({ ...state, canRetry: true });
+        }
+        return Response.json({ message: "验收：数据库暂不可读写" }, { status: 503 });
+      }
+      const response = await send(input, init);
+      if (body.action !== "start-test" || !response.ok) return response;
+      const { card, ...state } = await response.json();
+      const { sessionId, round, revision } = state;
+      const roundQuestionId = "fixture-pending-round-question";
+      const questionRecovery = { sessionId, round, revision, roundQuestionId, candidateIndex: 0,
+        questionPause: null, retryState: "unused" };
+      const blocked = { ...state, phase: "question-unavailable", roundQuestionId, canRetry: false, questionRecovery };
+      sessionStorage.setItem("fixture-pending", JSON.stringify(blocked));
+      return Response.json(blocked);
+    };
+  }})()` });
+  try {
+    await browser.navigate("/learn");
+    await browser.visible("学习 1 / 1");
+    await browser.click("开始测试");
+    await browser.visible("重新读取进度");
+    const timeOrigin = await browser.evaluate(() => performance.timeOrigin);
+    await browser.command("Page.reload");
+    await browser.until("整页刷新", () => browser.evaluate(previous => performance.timeOrigin !== previous, timeOrigin));
+    await browser.visible("验收：数据库暂不可读写");
+    await browser.click("重新读取进度");
+    await browser.visible("测试 1 / 1");
+    assert.equal(await browser.buttonPresent("重试"), true);
+    const { pending, requests } = await browser.evaluate(() => ({
+      pending: JSON.parse(sessionStorage.getItem("fixture-pending")),
+      requests: JSON.parse(sessionStorage.getItem("fixture-recovery-requests")),
+    }));
+    const expected = { action: "recover-question", ...pending.questionRecovery };
+    assert.deepEqual(requests, [expected, expected]);
+  } finally {
+    await browser.command("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+  console.log("整页刷新恢复通过：原考核游标保留，重读进度后仍有一次手动重试。");
+}
+
 async function verifyFlow({ origin, workspace, database }, browser) {
   const { request, page, post, sync } = transport(origin);
   const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
@@ -399,6 +457,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await browser.visible("今日学习完成");
     await verifyLostAnswerResponse({ workspace, database }, browser, { page, post, sync, round, switchStudent });
     await verifyConfiguredOverlap({ workspace, database }, browser, { page, sync, round, switchStudent });
+    await verifyQuestionRecoveryReload(browser, { sync, switchStudent });
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }

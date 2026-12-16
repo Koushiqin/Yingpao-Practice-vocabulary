@@ -1,6 +1,6 @@
 import { withStudent } from "../../../../lib/student-identity";
 import { isTemporaryQuestionError } from "../../../../lib/assessment-questions";
-import type { LearnRoundAction } from "../../../../lib/learn-rounds-contract";
+import { parseQuestionRecovery, type LearnRoundAction } from "../../../../lib/learn-rounds-contract";
 import { runLearnRound } from "../../../../lib/learn-rounds";
 import { LearningError } from "../../../../lib/sessions";
 
@@ -8,6 +8,10 @@ function actionFrom(value: unknown): LearnRoundAction | null {
   if (!value || typeof value !== "object" || !("action" in value)) return null;
   const { action } = value;
   if (action === "resume") return { action };
+  if (action === "recover-question") {
+    const recovery = parseQuestionRecovery(value);
+    return recovery && { action, ...recovery };
+  }
   if (action === "continue-autonomous" && !("sessionId" in value)) return { action };
 
   if (action === "visit" || action === "start-test" || action === "continue" || action === "next-group"
@@ -49,7 +53,10 @@ async function handleRound(request: Request, userId: string) {
   try {
     return Response.json(await runLearnRound(userId, input));
   } catch (error) {
-    if (error instanceof LearningError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof LearningError) {
+      const code = input.action === "recover-question" && error.status === 409 ? "question-recovery-expired" : undefined;
+      return Response.json({ message: error.message, code }, { status: error.status });
+    }
     throw error;
   }
 }
