@@ -58,6 +58,18 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
       typeof meaning === "string" ? { meaning } : meaning) },
   });
 
+  await t.test("an overlong answer can be corrected without locking or grading the original text", async () => {
+    await publish("answer-length");
+    await meanings(primary, ["银行"]);
+    const { card } = await start("answer-length");
+    await withGrader(() => assert.fail("oversized answers must not reach grading"), async () => {
+      const failure = await round("answer-length", fill(card, "字".repeat(501)), 400);
+      assert.match(failure.message, /最多.*500/);
+      assert.deepEqual((await round("answer-length")).card, card);
+      assert.equal((await round("answer-length", fill(card, "银行"))).answerFeedback.correct, true);
+    });
+  });
+
   await t.test("english fill uses only its book meanings and isolates the book and version", async t => {
     await publish("alias");
     const alternatives = [{ bookId: "book-a", version: "v2" }, { bookId: "book-b", version: "v1" }];

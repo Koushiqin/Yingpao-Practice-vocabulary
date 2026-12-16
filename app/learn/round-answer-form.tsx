@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { FillSubmission, PendingGradingCard } from "../../lib/learn-rounds-contract";
+import { fillAnswerMaxLength, type FillSubmission, type PendingGradingCard } from "../../lib/learn-rounds-contract";
 
 type Props = {
   pendingGrading?: PendingGradingCard;
@@ -71,14 +71,14 @@ export function RoundAnswerForm({ pendingGrading, disabled, requireEnglish, subm
       {requireEnglish && (
         <label>
           英文拼写
-          <input name="answerEn" lang="en" autoComplete="off" spellCheck={false} required
+          <input name="answerEn" lang="en" autoComplete="off" spellCheck={false} required maxLength={fillAnswerMaxLength}
             value={pendingGrading?.answerEn ?? answerEn}
             readOnly={!!pendingGrading} disabled={disabled} onChange={event => setAnswerEn(event.target.value)} />
         </label>
       )}
       <label>
         中文释义
-        <input name="answerZh" lang="zh" autoComplete="off" required
+        <input name="answerZh" lang="zh" autoComplete="off" required maxLength={fillAnswerMaxLength}
           value={pendingGrading?.answerZh ?? answerZh}
           readOnly={!!pendingGrading} disabled={disabled} onChange={event => setAnswerZh(event.target.value)} />
       </label>

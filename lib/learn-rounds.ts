@@ -5,7 +5,7 @@ import { gradeChinese, type ChineseGradeInput, type ChineseGradeResult } from ".
 import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
 import { db } from "./db";
-import type { CheckQuestionAudio, LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
+import { fillAnswerMaxLength, type CheckQuestionAudio, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState, type QuestionRecovery, type RoundAnswerFeedback } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult } from "./learning";
 import { questionContent, questionOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
@@ -531,6 +531,9 @@ async function actOnQuestion(
   if (fillAction && !storedFill) return conflict();
   if (storedFill && !fillAction) throw new LearningError("这道题需要填写中文释义。", 400);
   if (input.action === "fill-answer") {
+    if (input.answerZh.length > fillAnswerMaxLength || (input.answerEn?.length ?? 0) > fillAnswerMaxLength) {
+      throw new LearningError(`每栏最多输入 ${fillAnswerMaxLength} 个字符。`, 400);
+    }
     if (dualFill && (!input.answerEn?.trim() || !input.answerZh.trim())) {
       throw new LearningError("请填写英文拼写和中文释义。", 400);
     }

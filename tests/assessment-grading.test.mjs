@@ -105,4 +105,19 @@ test("live grading is opt-in and validates a strict boolean verdict", async t =>
     assert.deepEqual(await gradeChinese(input), { kind: "call-failure" });
     assert.equal(requests.length, before + 1);
   });
+
+  await t.test("requires HTTPS for remote grading endpoints", async s => {
+    const request = s.mock.method(globalThis, "fetch", async () => new Response(replyWith('{"correct":true}')));
+    const url = process.env.VOCAB_GRADING_URL;
+    try {
+      process.env.VOCAB_GRADING_URL = "http://grading.example.test/v1/chat/completions";
+      assert.deepEqual(await gradeChinese(input), { kind: "call-failure" });
+      assert.equal(request.mock.callCount(), 0);
+      process.env.VOCAB_GRADING_URL = "https://grading.example.test/v1/chat/completions";
+      assert.deepEqual(await gradeChinese(input), { kind: "graded", correct: true });
+      assert.equal(request.mock.callCount(), 1);
+    } finally {
+      process.env.VOCAB_GRADING_URL = url;
+    }
+  });
 });

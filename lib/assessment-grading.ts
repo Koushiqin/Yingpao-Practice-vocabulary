@@ -36,7 +36,8 @@ async function liveGrading({ word, acceptedMeaningsZh, studentAnswerZh }: Chines
   const key = process.env.VOCAB_GRADING_API_KEY?.trim();
   if (!url || !model || !key) throw new Error("Missing grading configuration");
   const endpoint = new URL(url);
-  if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") throw new Error("Invalid grading URL");
+  const localHttp = endpoint.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
+  if (endpoint.protocol !== "https:" && !localHttp) throw new Error("Grading URL requires HTTPS");
 
   const response = await fetch(endpoint, {
     method: "POST",

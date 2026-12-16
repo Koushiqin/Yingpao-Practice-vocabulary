@@ -81,7 +81,7 @@ npm.cmd run verify:12
 | 变量 | 用途 |
 | --- | --- |
 | `VOCAB_GRADING_MODE` | 显式设置为 `live` 才会调用 HTTP 服务 |
-| `VOCAB_GRADING_URL` | 完整的 Chat Completions URL，包含供应商的接口路径 |
+| `VOCAB_GRADING_URL` | 完整的 Chat Completions HTTPS URL，包含供应商的接口路径。仅本机回环地址可使用 HTTP |
 | `VOCAB_GRADING_MODEL` | 判分请求使用的模型名 |
 | `VOCAB_GRADING_API_KEY` | 服务端持有的 API Key，通过 Bearer 鉴权头发送 |
 

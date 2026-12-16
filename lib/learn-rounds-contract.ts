@@ -21,6 +21,7 @@ export function parseQuestionRecovery(value: unknown): QuestionRecovery | null {
   return { sessionId, round, revision, roundQuestionId, candidateIndex, questionPause, retryState };
 }
 
+export const fillAnswerMaxLength = 500;
 export type FillSubmission = QuestionRef & { action: "fill-answer"; answerZh: string; answerEn?: string };
 export type FillQuestionAction = FillSubmission | (QuestionRef & { action: "retry-grading" });
 export type CheckQuestionAudio = QuestionRef & { action: "check-question-audio" };
