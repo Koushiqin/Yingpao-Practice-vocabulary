@@ -72,6 +72,23 @@ npm.cmd run verify:12
 
 最终运行日志位于功能工作树的 `.superpowers/sdd/2026-12-15-teacher-task-assessments/`，四项本机验收日志以 `task-11-candidate-` 开头。截图位于 `.superpowers/verify-12/2026-12-16T07-08-49-658Z-31880/screenshots/`，两个基路径各 9 张。
 
+## 中文填空判分服务配置
+
+本机验收默认使用模拟判分。省略 `VOCAB_GRADING_MODE` 或设置为 `mock` 时，模拟判分无需凭据，也不会发出 HTTP 请求。
+
+要连接 Chat Completions 兼容服务，请在服务端配置以下变量。
+
+| 变量 | 用途 |
+| --- | --- |
+| `VOCAB_GRADING_MODE` | 显式设置为 `live` 才会调用 HTTP 服务 |
+| `VOCAB_GRADING_URL` | 完整的 Chat Completions URL，包含供应商的接口路径 |
+| `VOCAB_GRADING_MODEL` | 判分请求使用的模型名 |
+| `VOCAB_GRADING_API_KEY` | 服务端持有的 API Key，通过 Bearer 鉴权头发送 |
+
+请求超时为 10 秒。调用失败或返回不合规时，原题原答案可继续重试。判分请求的题目数据只有英文词、参考义项和学生答案。
+
+运行 `node --env-file=tests/demo.env --import tsx --test tests/assessment-grading.test.mjs` 可通过本机回环假服务验证配置、请求与响应行为，无需真实密钥。
+
 ## 真实宿主验收
 
 等 Task 02B 留下真实验收记录后，使用其宿主版本、身份和授权契约、同步响应契约及经核对的正式词书版本。约定目标数据库、测试环境和迁移方式后，在验证库内演练。保留经过脱敏的环境、版本及结果记录。
