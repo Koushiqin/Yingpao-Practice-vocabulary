@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { withBrowser } from "./verification-browser.mjs";
@@ -10,7 +10,9 @@ import { withTestServer } from "./verification-server.mjs";
 
 const start = "2026-12-11T15:59:00Z";
 const nextDay = "2026-12-11T16:01:00Z";
-const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round", "fill"];
+const students = ["alice", "bob", "carol", "dan", "mixed-submit", "mixed-retry", "mixed-old-round", "fill", "listening"];
+const audioFixtureId = randomUUID();
+const audioFixture = new URL("../tests/fixtures/assessment-tone.mp3", import.meta.url);
 const ids = Object.fromEntries(students.map(name => [name, "acceptance-" + name]));
 const tokens = Object.fromEntries([...students, "publisher"].map(name => [name, randomUUID()]));
 const task = {
@@ -40,6 +42,13 @@ async function prepare({ workspace, database }) {
   // This adapter exists only in the temporary loopback copy. The application
   // continues to require the real host resolver and authorizer when deployed.
   const clockFile = join(workspace, "acceptance-clock");
+  const audioModule = join(workspace, "lib", "assessment-audio.ts");
+  const audioDir = join(workspace, "private-audio");
+  if (existsSync(audioModule)) {
+    await mkdir(audioDir);
+    await copyFile(audioFixture, join(audioDir, audioFixtureId + ".mp3"));
+    await replaceInStage(audioModule, [["process.env.VOCAB_ASSESSMENT_AUDIO_DIR", JSON.stringify(audioDir)]]);
+  }
   const grader = join(workspace, "lib", "assessment-grading.ts");
   if (existsSync(grader)) {
     const entry = "export async function gradeChinese(input: ChineseGradeInput): Promise<ChineseGradeResult> {";
@@ -94,14 +103,17 @@ async function prepare({ workspace, database }) {
       db.prepare(`INSERT INTO "TeacherBookVersionWord" ("bookId", "version", "position", "wordId", "choiceOptions", "choiceAnswer")
         VALUES (?, ?, ?, ?, ?, ?)`).run(task.bookId, task.version, index + 1, word.id, JSON.stringify(options), word.meaning);
     }
+    if (existsSync(audioModule)) {
+      db.prepare('INSERT INTO "AssessmentAudioAsset" ("id", "wordId") VALUES (?, ?)').run(audioFixtureId, vocabulary[0].id);
+    }
   } finally {
     db.close();
   }
 }
 
-function transport(origin) {
+function transport(origin, basePath = "") {
   async function request(path, { student, body, publisher = false, status = 200 } = {}) {
-    const response = await fetch(origin + path, {
+    const response = await fetch(origin + basePath + path, {
       method: body === undefined ? "GET" : "POST",
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -524,6 +536,73 @@ async function verifyChineseFill(browser, { workspace, sync, round, switchStuden
   assert.equal((await readRound()).completed, 1);
 }
 
+async function verifyAudioFill({ origin, workspace, basePath }, browser) {
+  browser.setScenario("音译中可重播，永久缺素材时自动续题 " + (basePath || "/"));
+  const { sync, post } = transport(origin, basePath);
+  await sync({ ...task, taskId: "acceptance-listening", studentIds: [ids.listening], wordCount: 1,
+    assessmentMethods: ["audio-to-chinese-fill"] });
+  const cookie = await browser.command("Network.setCookie", {
+    name: "vocab-acceptance-student", value: tokens.listening, url: origin, httpOnly: true,
+  });
+  assert.equal(cookie.success, true);
+  await browser.navigate(basePath + "/learn");
+  const reread = () => post("/api/learn/rounds", { action: "resume" }, "listening");
+  const failNextPlayback = () => browser.evaluate(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play;
+      return Promise.reject(new Error("fixture playback failure"));
+    };
+  });
+  await failNextPlayback();
+  await browser.click("播放音频");
+  await browser.visible("暂时无法播放，请重播");
+  await browseAndStartRound(browser, reread);
+  const original = await reread();
+  const { card } = original;
+  assert.equal(card.mode, "audio-to-chinese-fill");
+  assert.ok(card.audioUrl.startsWith(basePath + "/api/learn/rounds/audio/question/"));
+  assert.doesNotMatch(JSON.stringify(await browser.evaluate(() => ({
+    text: document.body.innerText, media: document.querySelector("audio")?.outerHTML,
+  }))), /acceptancefirst|验收第一词/);
+  await failNextPlayback();
+  await browser.click("播放音频");
+  await browser.visible("暂时无法播放，请重播");
+  assert.deepEqual((await reread()).card, card);
+  // Audio playback requires an actual user gesture in Chromium.
+  const replayButton = await browser.until("重播按钮可交互", () => browser.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent === "重播音频" && !node.disabled);
+    if (!button) return null;
+    button.scrollIntoView({ block: "center" });
+    const { x, y, width, height } = button.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  }));
+  await browser.command("Input.dispatchMouseEvent", { type: "mousePressed", ...replayButton, button: "left", clickCount: 1 });
+  await browser.command("Input.dispatchMouseEvent", { type: "mouseReleased", ...replayButton, button: "left", clickCount: 1 });
+  await browser.until("测试 MP3 播放", () => browser.evaluate(() => {
+    const audio = document.querySelector("audio");
+    return audio?.currentTime > 0 || audio?.ended;
+  }));
+  if (basePath) {
+    await browser.fill("answerZh", vocabulary[0].meaning);
+    await browser.click("提交答案");
+  } else {
+    await rm(join(workspace, "private-audio", audioFixtureId + ".mp3"));
+    await failNextPlayback();
+    await browser.click("重播音频");
+    await browser.visible("揭晓释义");
+    const replacement = await reread();
+    assert.equal(replacement.position, original.position);
+    assert.equal(replacement.card.mode, "self-assessment");
+    assert.notEqual(replacement.card.questionId, card.questionId);
+    await browser.click("揭晓释义");
+    await browser.click("想起来了");
+  }
+  await browser.visible("本组完成");
+  assert.equal((await reread()).completed, 1);
+  console.log("音译中浏览器验收通过 " + (basePath || "/"));
+}
+
 async function verifyFlow({ origin, workspace, database }, browser) {
   const { request, page, post, sync } = transport(origin);
   const round = (body = { action: "resume" }, student, status) => post("/api/learn/rounds", body, student, status);
@@ -639,6 +718,7 @@ async function verifyFlow({ origin, workspace, database }, browser) {
     await verifyQuestionRecoveryReload(browser, { sync, switchStudent });
     await verifyMixedAnswerFeedback({ workspace }, browser, { page, post, sync, round, switchStudent });
     await verifyChineseFill(browser, { workspace, sync, round, switchStudent });
+    await verifyAudioFill({ origin, workspace, basePath: "" }, browser);
   }
   console.log(browser ? "本地浏览器整链路验收通过。" : "本地 HTTP 整链路验收通过。");
 }
@@ -651,3 +731,9 @@ await withTestServer({
   if (httpOnly) return verifyFlow(context);
   return withBrowser(context.origin, context.workspace, browser => verifyFlow(context, browser));
 });
+if (!httpOnly) {
+  await withTestServer({
+    label: "teacher-tasks-audio", basePath: "/vocabulary", overrides: { VOCAB_IDENTITY_MODE: "host" },
+    readyPath: "/templates/wordbook.xlsx", prepare,
+  }, context => withBrowser(context.origin, context.workspace, browser => verifyAudioFill(context, browser)));
+}

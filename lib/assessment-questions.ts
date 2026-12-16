@@ -1,8 +1,9 @@
 import { Prisma, type StudyQuestion } from "@prisma/client";
 import { isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
+import { assessmentAudioUrl, readAssessmentAudio, TemporaryAssessmentAudioError } from "./assessment-audio";
 import { readAcceptedMeaningsZh, readFixedChoice, type AssessmentBuildContext } from "./assessment-materials";
 import type { RoundTestCard } from "./learn-rounds-contract";
-import type { AnswerInput, QuestionRef } from "./learning-contract";
+import type { AnswerInput, QuestionRef, StudyCard } from "./learning-contract";
 import { validateStudyAnswer } from "./learning";
 import { questionContent, questionOptions, readOptions, revealedAnswer, type QuestionWord } from "./questions";
 import { LearningError, refreshLearningMessage } from "./sessions";
@@ -13,7 +14,7 @@ export type AssessmentQuestionBuild =
   | { kind: "ready"; data: Omit<Prisma.StudyQuestionUncheckedCreateInput, "itemId"> }
   | { kind: "unavailable" };
 
-export type RoundCardIdentity = QuestionRef & Pick<RoundTestCard, "wordId" | "spelling">;
+export type RoundCardIdentity = QuestionRef & Pick<StudyCard, "wordId" | "spelling">;
 export type AssessmentQuestionSnapshot = Pick<StudyQuestion, "assessmentMethod" | "options" | "revealedAt" | "meaning" | "explanation">;
 
 export type AssessmentQuestionHandler = {
@@ -51,7 +52,33 @@ function requireFillAnswer(): never {
   throw new LearningError("这道题需要填写中文释义。", 400);
 }
 
+async function buildFillQuestion(
+  tx: Prisma.TransactionClient, word: AssessmentWord, context?: AssessmentBuildContext, audioAssetId?: string,
+): Promise<AssessmentQuestionBuild> {
+  if (!context?.source || !word.spelling.trim()) return { kind: "unavailable" };
+  const acceptedMeaningsZh = await readAcceptedMeaningsZh(tx, context.source, word.id, word.meaningZh);
+  return { kind: "ready", data: {
+    ...questionContent(word), options: [], fillSnapshot: { word: word.spelling, acceptedMeaningsZh }, audioAssetId,
+  } };
+}
+
 const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
+  "audio-to-chinese-fill": {
+    async build(tx, _userId, word, context) {
+      const asset = await tx.assessmentAudioAsset.findUnique({ where: { wordId: word.id }, select: { id: true } });
+      if (!asset) return { kind: "unavailable" };
+      const audio = await readAssessmentAudio(asset.id);
+      if (audio.kind === "temporary") throw new TemporaryAssessmentAudioError();
+      if (audio.kind === "missing") return { kind: "unavailable" };
+      return buildFillQuestion(tx, word, context, asset.id);
+    },
+    card: ({ questionId, submissionId }) => ({
+      questionId, submissionId, mode: "audio-to-chinese-fill", audioUrl: assessmentAudioUrl("question", questionId),
+    }),
+    validateReveal: requireFillAnswer,
+    judge: requireFillAnswer,
+    matchesSubmission: () => false,
+  },
   choice: {
     async build(tx, userId, word, context) {
       if (context?.choicePolicy !== "fixed") return buildQuestion(word, () => questionOptions(tx, userId, word));
@@ -71,13 +98,7 @@ const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
     matchesSubmission: (input, answer) => input.action === "answer" && input.answer === answer,
   },
   "english-to-chinese-fill": {
-    async build(tx, _userId, word, context) {
-      if (!context?.source || !word.spelling.trim()) return { kind: "unavailable" };
-      const acceptedMeaningsZh = await readAcceptedMeaningsZh(tx, context.source, word.id, word.meaningZh);
-      return { kind: "ready", data: {
-        ...questionContent(word), options: [], fillSnapshot: { word: word.spelling, acceptedMeaningsZh },
-      } };
-    },
+    build: (tx, _userId, word, context) => buildFillQuestion(tx, word, context),
     card: (ref) => ({ ...ref, mode: "english-to-chinese-fill" }),
     validateReveal: requireFillAnswer,
     judge: requireFillAnswer,
@@ -117,6 +138,7 @@ export function buildAssessmentQuestion(
 const temporaryDatabaseCodes = new Set(["P1001", "P1002", "P1008", "P1017", "P2024", "P2028", "P2034", "P2037"]);
 
 export function isTemporaryQuestionError(error: unknown): boolean {
+  if (error instanceof TemporaryAssessmentAudioError) return true;
   if (error instanceof Prisma.PrismaClientKnownRequestError) return temporaryDatabaseCodes.has(error.code);
   if (error instanceof Prisma.PrismaClientInitializationError) return temporaryDatabaseCodes.has(error.errorCode ?? "");
   return error instanceof Prisma.PrismaClientUnknownRequestError && /SQLITE_(BUSY|LOCKED)|database is locked/i.test(error.message);

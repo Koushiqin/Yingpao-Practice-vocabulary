@@ -23,6 +23,7 @@ export function parseQuestionRecovery(value: unknown): QuestionRecovery | null {
 
 export type FillSubmission = QuestionRef & { action: "fill-answer"; answerZh: string; answerEn?: string };
 export type FillQuestionAction = FillSubmission | (QuestionRef & { action: "retry-grading" });
+export type CheckQuestionAudio = QuestionRef & { action: "check-question-audio" };
 export type PendingGradingCard = { status: "grading" | "retry"; answerZh: string; answerEn?: string };
 
 export type LearnRoundAction =
@@ -33,7 +34,8 @@ export type LearnRoundAction =
   | ({ action: "start-test" | "continue" | "next-group" | "continue-autonomous" } & LearnRoundCursor)
   | RevealInput
   | AnswerInput
-  | FillQuestionAction;
+  | FillQuestionAction
+  | CheckQuestionAudio;
 
 type RoundProgress = LearnRoundCursor & {
   total: number;
@@ -43,13 +45,14 @@ type RoundProgress = LearnRoundCursor & {
 };
 
 export type RoundStudyCard = Pick<StudyCard, "wordId" | "spelling" | "phoneticUk" | "phoneticUs" | "annotations">
-  & RevealedAnswer & { itemId: string };
+  & RevealedAnswer & { itemId: string; audioUrl?: string };
 
-export type RoundTestCard = QuestionRef & Pick<StudyCard, "wordId" | "spelling"> & (
+export type RoundTestCard = (QuestionRef & { mode: "audio-to-chinese-fill"; audioUrl: string; pendingGrading?: PendingGradingCard })
+  | (QuestionRef & Pick<StudyCard, "wordId" | "spelling"> & (
   | { mode: "choice"; options: string[] }
   | { mode: "english-to-chinese-fill"; pendingGrading?: PendingGradingCard }
   | ({ mode: "self-assessment" } & Partial<RevealedAnswer>)
-);
+));
 
 export type LearnRoundState =
   | { phase: "empty"; dailyPlan: DailyLearningPlan }

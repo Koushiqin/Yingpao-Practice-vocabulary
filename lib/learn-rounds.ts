@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
+import { assessmentAudioUrl, readAssessmentAudio, type AssessmentAudioScope } from "./assessment-audio";
 import { gradeChinese, type ChineseGradeInput, type ChineseGradeResult } from "./assessment-grading";
 import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
+import { db } from "./db";
+import type { CheckQuestionAudio, LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult } from "./learning";
 import { questionContent, questionOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
@@ -113,7 +115,7 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     const { item, question } = member;
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
     let card = storedAssessmentQuestionHandler(question).card(identity, question);
-    if (card.mode === "english-to-chinese-fill" && question.pendingGrading) {
+    if ((card.mode === "english-to-chinese-fill" || card.mode === "audio-to-chinese-fill") && question.pendingGrading) {
       const { answerZh, answerEn, failure, claimExpiresAt } = question.pendingGrading;
       card = { ...card, pendingGrading: {
         status: failure || claimExpiresAt <= now ? "retry" : "grading", answerZh,
@@ -128,7 +130,8 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
   const member = available[index];
   if (!member) return conflict();
   const word = await tx.word.findUniqueOrThrow({
-    where: { id: member.item.wordId }, include: { annotations: { orderBy: { start: "asc" } } },
+    where: { id: member.item.wordId }, include: { annotations: { orderBy: { start: "asc" } },
+      assessmentAudio: { select: { id: true } } },
   });
   const content = questionContent(word);
   return {
@@ -138,6 +141,7 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
       phoneticUk: word.phoneticUk || undefined, phoneticUs: word.phoneticUs || undefined,
       annotations: word.annotations.map(({ start, end, kind, explanation }) => ({ start, end, kind, explanation })),
       meaning: content.meaning, explanation: content.explanation,
+      ...(word.assessmentAudio && { audioUrl: assessmentAudioUrl("study", member.itemId) }),
     },
     previousItemId: available[index - 1]?.itemId ?? null, nextItemId: available[index + 1]?.itemId ?? null,
     canStartTest: available.every(({ visited }) => visited), position: index + 1, roundTotal: available.length,
@@ -242,7 +246,7 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
 }
 
 type RoundNavigation = Exclude<Extract<LearnRoundAction, { sessionId: string }>, { action: "recover-question" }>;
-type RoundQuestionAction = Extract<LearnRoundAction, { questionId: string }>;
+type RoundQuestionAction = Exclude<Extract<LearnRoundAction, { questionId: string }>, CheckQuestionAudio>;
 type GradeClaim = { phase: "grading-claimed"; claimId: string; gradingInput: ChineseGradeInput };
 type GradeCompletion = { claimId: string; result: ChineseGradeResult };
 const gradingLeaseMs = 30_000;
@@ -442,6 +446,58 @@ function readFillSnapshot(value: Prisma.JsonValue): Omit<ChineseGradeInput, "stu
   return { word, acceptedMeaningsZh };
 }
 
+export function roundAudioAsset(userId: string, scope: AssessmentAudioScope, ref: string) {
+  return db.$transaction(async tx => {
+    const round = await tx.learnRound.findFirst({ where: { session: { userId, active: true, kind: "LEARN" } } });
+    if (!round) return null;
+    if (scope === "study") {
+      if (round.phase !== "study" || round.cursorItemId !== ref) return null;
+      const item = await tx.studyItem.findFirst({
+        where: { id: ref, sessionId: round.sessionId, skipped: false },
+        select: { word: { select: { assessmentAudio: { select: { id: true } } } } },
+      });
+      return item?.word.assessmentAudio?.id ?? null;
+    }
+    if (round.phase !== "test") return null;
+    const current = testOrder(await membersFor(tx, round)).find(entry => !entry.question?.submission);
+    const question = current?.question;
+    if (question?.id !== ref || !question.audioAssetId) return null;
+    const asset = await tx.assessmentAudioAsset.findUnique({ where: { id: question.audioAssetId }, select: { id: true } });
+    return asset?.id ?? null;
+  });
+}
+
+async function checkQuestionAudio(userId: string, input: CheckQuestionAudio): Promise<LearnRoundState & CandidateContext> {
+  const where = {
+    id: input.questionId, submissionId: input.submissionId, item: { session: { userId, kind: "LEARN" as const, active: true } },
+  };
+  const original = await db.studyQuestion.findFirst({ where, select: { audioAssetId: true } });
+  if (!original?.audioAssetId) return conflict();
+  const asset = await db.assessmentAudioAsset.findUnique({ where: { id: original.audioAssetId }, select: { id: true } });
+  const audio = asset ? await readAssessmentAudio(asset.id) : { kind: "missing" };
+  return inStudyTransaction(userId, async (tx, now) => {
+    const question = await tx.studyQuestion.findFirst({
+      where, include: { item: { include: { session: { include: { roundState: true } } } } },
+    });
+    const round = question?.item.session.roundState;
+    if (!question || !round) return conflict();
+    if (audio.kind !== "missing" || round.phase !== "test" || question.audioAssetId !== original.audioAssetId) {
+      return readState(tx, userId, round, now);
+    }
+    const current = testOrder(await membersFor(tx, round)).find(entry => !entry.question?.submission);
+    const entry = current?.roundQuestion;
+    if (current?.question?.id === question.id && !current.question.pendingGrading
+      && entry && entry.candidateIndex !== null) {
+      await tx.learnRoundQuestion.update({
+        where: { id: entry.id },
+        data: { questionId: null, candidateIndex: { increment: 1 } },
+      });
+      return readState(tx, userId, await updateRound(tx, round, {}), now);
+    }
+    return readState(tx, userId, round, now);
+  });
+}
+
 async function actOnQuestion(
   tx: Tx, userId: string, input: RoundQuestionAction, now: Date, grading?: GradeCompletion,
 ): Promise<(LearnRoundResponse & CandidateContext) | GradeClaim> {
@@ -470,7 +526,7 @@ async function actOnQuestion(
     : null);
   const handler = storedAssessmentQuestionHandler(question);
   const fillAction = input.action === "fill-answer" || input.action === "retry-grading";
-  const storedFill = question.assessmentMethod === "english-to-chinese-fill";
+  const storedFill = question.assessmentMethod === "english-to-chinese-fill" || question.assessmentMethod === "audio-to-chinese-fill";
   if (fillAction && !storedFill) return conflict();
   if (storedFill && !fillAction) throw new LearningError("这道题需要填写中文释义。", 400);
   if (input.action === "fill-answer" && (input.answerEn !== undefined || !input.answerZh.trim())) {
@@ -579,12 +635,14 @@ async function actOnQuestion(
 
 export async function runLearnRound(userId: string, input: LearnRoundAction): Promise<LearnRoundResponse> {
   if (input.action === "recover-question") return recoverPendingQuestion(userId, input);
-  let state = await inStudyTransaction<(LearnRoundResponse & CandidateContext) | GradeClaim>(userId, (tx, now) => {
-    if ("sessionId" in input) return navigateRound(tx, userId, input, now);
-    if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
-    return resume(tx, userId, now, input.action === "continue-autonomous");
-  });
-  if (state.phase === "grading-claimed" && "questionId" in input) {
+  let state: (LearnRoundResponse & CandidateContext) | GradeClaim =
+    input.action === "check-question-audio" ? await checkQuestionAudio(userId, input)
+    : await inStudyTransaction<(LearnRoundResponse & CandidateContext) | GradeClaim>(userId, (tx, now) => {
+      if ("sessionId" in input) return navigateRound(tx, userId, input, now);
+      if ("questionId" in input) return actOnQuestion(tx, userId, input, now);
+      return resume(tx, userId, now, input.action === "continue-autonomous");
+    });
+  if (state.phase === "grading-claimed" && "questionId" in input && input.action !== "check-question-audio") {
     const { claimId, gradingInput } = state;
     const result = await gradeChinese(gradingInput);
     state = await inStudyTransaction(userId, (tx, now) => actOnQuestion(tx, userId, input, now, { claimId, result }));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PendingGradingCard } from "../../lib/learn-rounds-contract";
 
 type Props = {
@@ -10,6 +10,53 @@ type Props = {
   retry: () => void;
   reread: () => void;
 };
+
+export function RoundAudioControl({ audioUrl, disabled, onFailure }: {
+  audioUrl: string; disabled?: boolean; onFailure?: () => void;
+}) {
+  const player = useRef<HTMLAudioElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reported = useRef(true);
+  const [played, setPlayed] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    reported.current = true;
+  }, []);
+
+  function playbackFailed() {
+    if (reported.current) return;
+    reported.current = true;
+    clearTimeout(timer.current);
+    player.current?.pause();
+    setFailed(true);
+    onFailure?.();
+  }
+
+  function play() {
+    const audio = player.current;
+    if (!audio) return;
+    clearTimeout(timer.current);
+    reported.current = true;
+    audio.load();
+    reported.current = false;
+    setPlayed(true);
+    setFailed(false);
+    timer.current = setTimeout(playbackFailed, 8_000);
+    void audio.play().catch(error => {
+      if (error?.name !== "AbortError") playbackFailed();
+    });
+  }
+
+  return (
+    <>
+      <audio ref={player} src={audioUrl} preload="none" aria-hidden="true"
+        onError={playbackFailed} onPlaying={() => clearTimeout(timer.current)} />
+      <button type="button" disabled={disabled} onClick={play}>{played ? "重播音频" : "播放音频"}</button>
+      {failed && <p role="status">暂时无法播放，请重播</p>}
+    </>
+  );
+}
 
 export function RoundAnswerForm({ pendingGrading, disabled, submit, retry, reread }: Props) {
   const [answerZh, setAnswerZh] = useState("");

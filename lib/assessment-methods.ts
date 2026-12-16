@@ -1,6 +1,6 @@
 import { InvalidTeacherTaskError } from "./teacher-task-range";
 
-const methods = ["choice", "english-to-chinese-fill", "self-assessment"] as const;
+const methods = ["audio-to-chinese-fill", "choice", "english-to-chinese-fill", "self-assessment"] as const;
 export type AssessmentMethod = typeof methods[number];
 
 export function isAssessmentMethod(value: unknown): value is AssessmentMethod {

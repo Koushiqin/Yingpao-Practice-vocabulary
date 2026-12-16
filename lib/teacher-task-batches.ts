@@ -49,7 +49,9 @@ export async function getTeacherCardsForNewGroup(
   for (const task of tasks) {
     const methods = normalizeAssessmentMethods(task.assessmentMethods ?? undefined);
     const { choicePolicy, bookId, version } = task;
-    const source = choicePolicy === "fixed" || methods?.includes("english-to-chinese-fill") ? { bookId, version } : null;
+    const usesVersionedMeanings = methods?.some(method =>
+      method === "english-to-chinese-fill" || method === "audio-to-chinese-fill");
+    const source = choicePolicy === "fixed" || usesVersionedMeanings ? { bookId, version } : null;
     const existing = await tx.teacherTaskBatch.findFirst({
       where: { taskId: task.id, userId, ...blockingTeacherBatches(day) },
       orderBy: { day: "asc" },

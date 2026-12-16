@@ -11,7 +11,7 @@ import type { AnswerInput, QuestionRef, RevealedAnswer } from "../../lib/learnin
 import { routes } from "../../lib/routes";
 import { postStudy, StudyRequestError } from "../../lib/study-client";
 import { LearningCard } from "./learning-card";
-import { RoundAnswerForm } from "./round-answer-form";
+import { RoundAnswerForm, RoundAudioControl } from "./round-answer-form";
 
 const annotationNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
 
@@ -222,6 +222,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
           <>
             <p>学习 {state.position} / {state.roundTotal}</p>
             <StudyContent card={state.card} />
+            {state.card.audioUrl && <RoundAudioControl key={state.card.audioUrl} audioUrl={state.card.audioUrl} disabled={disabled} />}
             <div className="study-actions">
               <button type="button" disabled={disabled || !state.previousItemId}
                 onClick={() => state.previousItemId && send({ action: "visit", ...cursor, itemId: state.previousItemId })}>上一个</button>
@@ -235,7 +236,10 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
         {state?.phase === "test" && ref && (
           <>
             <p>测试 {state.position} / {state.roundTotal}</p>
-            <h2 className="study-spelling" lang="en">{state.card.spelling}</h2>
+            {state.card.mode === "audio-to-chinese-fill" ? (
+              <RoundAudioControl key={state.card.audioUrl} audioUrl={state.card.audioUrl} disabled={disabled}
+                onFailure={() => send({ action: "check-question-audio", ...ref })} />
+            ) : <h2 className="study-spelling" lang="en">{state.card.spelling}</h2>}
             {state.card.mode === "choice" ? (
               <div className="study-options" role="group" aria-label="选择释义">
                 {state.card.options.map(answer => (
@@ -243,7 +247,7 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
                     onClick={() => submitAnswer({ action: "answer", ...ref, answer })}>{answer}</button>
                 ))}
               </div>
-            ) : state.card.mode === "english-to-chinese-fill" ? (
+            ) : (state.card.mode === "english-to-chinese-fill" || state.card.mode === "audio-to-chinese-fill") ? (
               <RoundAnswerForm key={ref.questionId} pendingGrading={state.card.pendingGrading} disabled={disabled}
                 submit={answerZh => submitAnswer({ action: "fill-answer", ...ref, answerZh })}
                 retry={() => submitAnswer({ action: "retry-grading", ...ref })}

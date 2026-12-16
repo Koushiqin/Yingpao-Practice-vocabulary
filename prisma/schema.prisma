@@ -93,10 +93,17 @@ model Word {
   progress       WordProgress[]
   meaningVersion Int              @default(1)
   studyItems     StudyItem[]
+  assessmentAudio AssessmentAudioAsset?
   teacherVersionWords TeacherBookVersionWord[]
   teacherTaskWords TeacherTaskWord[]
 
   @@index([spelling])
+}
+
+model AssessmentAudioAsset {
+  id     String @id @default(uuid())
+  wordId String @unique
+  word   Word   @relation(fields: [wordId], references: [id], onDelete: Cascade)
 }
 
 model WordAnnotation {
@@ -337,6 +344,7 @@ model StudyQuestion {
   assessmentFallback Boolean?
   assessmentFixedChoice Boolean @default(false)
   fillSnapshot   Json?
+  audioAssetId   String?
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
   pendingGrading PendingAssessmentGrading?
