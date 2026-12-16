@@ -50,9 +50,15 @@ for (const legacyRound of [false, true]) {
           VALUES ('demo', 'prior-review-wrong-submit', 'prior-review-wrong', '干扰', 1700000010000, 0, 0, 0, 0);
       `);
       if (legacyRound) original.exec(`
+        INSERT INTO "Word" ("id", "spelling", "meaning") VALUES ('prior-self', 'legacy-self', '旧自评释义');
+        INSERT INTO "StudyItem" ("id", "sessionId", "wordId", "position")
+          VALUES ('prior-self-item', 'existing-learn', 'prior-self', 1);
+        INSERT INTO "StudyQuestion" ("id", "itemId", "submissionId", "options", "meaning", "meaningVersion")
+          VALUES ('prior-self-q', 'prior-self-item', 'prior-self-submit', '[]', '旧自评释义', 1);
         INSERT INTO "LearnRound" ("sessionId", "phase") VALUES ('existing-learn', 'test');
         INSERT INTO "LearnRoundMember" ("sessionId", "round", "itemId", "position", "visited", "testPosition", "questionId")
-          VALUES ('existing-learn', 1, 'prior-learn-item', 0, 1, 0, 'prior-learn-q');
+          VALUES ('existing-learn', 1, 'prior-learn-item', 0, 1, 0, 'prior-learn-q'),
+                 ('existing-learn', 1, 'prior-self-item', 1, 1, 1, 'prior-self-q');
         UPDATE "StudyQuestion" SET "options" = '[]' WHERE "id" = 'prior-review-q';
       `);
     } finally {
@@ -78,11 +84,11 @@ for (const legacyRound of [false, true]) {
     const { default: Home } = await import("../app/page.tsx");
     const { renderToStaticMarkup } = await import("react-dom/server");
 
-    const post = async (route, body) => {
+    const post = async (route, body, status = 200) => {
       const response = await route(new Request("http://localhost", {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
       }));
-      assert.equal(response.status, 200, await response.clone().text());
+      assert.equal(response.status, status, await response.clone().text());
       return response.json();
     };
     assert.deepEqual(await (await settings()).json(), { learnCapacity: 7, reviewCapacity: 11 });
@@ -107,10 +113,26 @@ for (const legacyRound of [false, true]) {
     };
     const learned = await post(legacyRound ? rounds : legacy, answer);
     if (legacyRound) {
-      assert.equal(learned.phase, "complete");
-      assert.equal((await post(rounds, answer)).result.correct, true);
+      assert.equal(newCard.mode, "choice");
+      assert.equal(learned.phase, "test");
+      const choiceReplay = await post(rounds, answer);
+      assert.equal(choiceReplay.phase, "replayed-answer");
+      assert.equal(choiceReplay.result.correct, true);
+      const selfRef = { questionId: "prior-self-q", submissionId: "prior-self-submit" };
+      assert.deepEqual(learned.card, { ...selfRef, wordId: "prior-self", spelling: "legacy-self", mode: "self-assessment" });
+      assert.deepEqual((await post(rounds, { action: "resume" })).card, learned.card);
+      const selfAnswer = { action: "self-assess", ...selfRef, passed: true };
+      await post(rounds, selfAnswer, 409);
+      const revealed = await post(rounds, { action: "reveal", ...selfRef });
+      assert.deepEqual(revealed.card, { ...learned.card, meaning: "旧自评释义" });
+      assert.equal((await post(rounds, selfAnswer)).phase, "complete");
+      const selfReplay = await post(rounds, selfAnswer);
+      assert.equal(selfReplay.phase, "replayed-answer");
+      assert.equal(selfReplay.result.correct, true);
+      assert.deepEqual((await post(rounds, selfAnswer)).result, selfReplay.result);
+      assert.deepEqual((await post(rounds, answer)).result, choiceReplay.result);
     } else assert.equal(learned.correct, true);
-    assert.match(renderToStaticMarkup(await Home()), /每日新词目标 <strong>1 \/ 4/);
+    assert.match(renderToStaticMarkup(await Home()), legacyRound ? /每日新词目标 <strong>2 \/ 4/ : /每日新词目标 <strong>1 \/ 4/);
     const dueRef = { questionId: dueCard.questionId, submissionId: dueCard.submissionId };
     if (legacyRound) await post(review, { action: "reveal", ...dueRef });
     const reviewAnswer = legacyRound ? { ...dueRef, action: "self-assess", passed: true }

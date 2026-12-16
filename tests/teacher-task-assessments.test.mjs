@@ -59,6 +59,37 @@ test("configured teacher assessments through the study routes", async t => {
   const user = async id => (await as(id, requireStudent)).userId;
   const cursor = ({ sessionId, round, revision }) => ({ sessionId, round, revision });
   const ref = ({ questionId, submissionId }) => ({ questionId, submissionId });
+
+  await t.test("stored question methods own the card, reveal, verdict and replay rules", async () => {
+    const { storedAssessmentQuestionHandler } = await import("../lib/assessment-questions.ts");
+    const identity = { wordId: "word-0", spelling: "word-0", questionId: "question", submissionId: "submission" };
+    const stored = { options: ["meaning-0", "meaning-1"], meaning: "meaning-0", explanation: null, revealedAt: null };
+    const selected = { action: "answer", ...ref(identity), answer: "meaning-0" };
+    const self = { action: "self-assess", ...ref(identity), passed: false };
+    const selfQuestion = { ...stored, assessmentMethod: "self-assessment" };
+    const selfHandler = storedAssessmentQuestionHandler(selfQuestion);
+    assert.deepEqual(selfHandler.card(identity, selfQuestion), { ...identity, mode: "self-assessment" });
+    assert.doesNotThrow(() => selfHandler.validateReveal(selfQuestion));
+    assert.throws(() => selfHandler.judge(self, selfQuestion), /请先揭晓释义/);
+    const revealed = { ...selfQuestion, revealedAt: now };
+    assert.equal(selfHandler.judge(self, revealed), false);
+    assert.equal(selfHandler.judge({ ...self, passed: true }, revealed), true);
+    assert.throws(() => selfHandler.judge(selected, revealed), { status: 400 });
+    assert.equal(selfHandler.matchesSubmission(self, "false"), true);
+    assert.equal(selfHandler.matchesSubmission(self, "true"), false);
+    assert.equal(selfHandler.matchesSubmission(selected, selected.answer), false);
+
+    const choiceQuestion = { ...stored, assessmentMethod: "choice" };
+    const choiceHandler = storedAssessmentQuestionHandler(choiceQuestion);
+    assert.deepEqual(choiceHandler.card(identity, choiceQuestion), { ...identity, mode: "choice", options: stored.options });
+    assert.throws(() => choiceHandler.validateReveal(choiceQuestion), { status: 400 });
+    assert.throws(() => choiceHandler.judge({ ...selected, answer: "missing" }, choiceQuestion), { status: 400 });
+    assert.equal(choiceHandler.judge(selected, choiceQuestion), true);
+    assert.equal(choiceHandler.judge({ ...selected, answer: "meaning-1" }, choiceQuestion), false);
+    assert.equal(choiceHandler.matchesSubmission(selected, "meaning-0"), true);
+    assert.equal(choiceHandler.matchesSubmission(selected, "meaning-1"), false);
+    assert.equal(choiceHandler.matchesSubmission(self, "false"), false);
+  });
   async function start(id, study = undefined) {
     study ??= await round(id);
     while (study.nextItemId) {
@@ -394,9 +425,16 @@ test("configured teacher assessments through the study routes", async t => {
       assert.equal((await round(method)).card.questionId, questionId);
       if (method === "self-assessment") {
         assert.equal(test.card.meaning, undefined);
+        await db.studyQuestion.update({ where: { id: questionId }, data: { options: ["meaning-0", "meaning-1"] } });
+        assert.deepEqual((await round(method)).card, test.card);
+        const answer = { action: "self-assess", passed: true, ...ref };
+        await round(method, answer, 409);
         assert.equal((await round(method, { action: "reveal", ...ref })).card.meaning, "meaning-0");
         assert.equal((await tasks(method))[0].passedCount, 0);
-        assert.equal((await round(method, { action: "self-assess", passed: true, ...ref })).phase, "complete");
+        const submitted = await round(method, answer);
+        assert.equal(submitted.phase, "complete");
+        assert.deepEqual((await round(method, answer)).answerFeedback, submitted.answerFeedback);
+        await round(method, { action: "answer", answer: "true", ...ref }, 409);
       } else {
         assert.ok(test.card.options.includes("meaning-0"));
         assert.equal((await round(method, { action: "answer", answer: "meaning-0", ...ref })).phase, "complete");

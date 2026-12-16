@@ -1,13 +1,12 @@
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
 import { normalizeAssessmentMethods } from "./assessment-methods";
-import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError } from "./assessment-questions";
-import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback, RoundTestCard } from "./learn-rounds-contract";
-import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult, validateStudyAnswer } from "./learning";
-import { questionContent, questionOptions, readOptions, revealedAnswer } from "./questions";
+import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
+import type { LearnRoundAction, LearnRoundResponse, LearnRoundState, QuestionRecovery, RoundAnswerFeedback } from "./learn-rounds-contract";
+import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult } from "./learning";
+import { questionContent, questionOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
 import { shuffle } from "./shuffle";
 import { readDailyLearningPlan } from "./statistics";
-import { isCorrectStudyAnswer } from "./study-rules";
 import { resetReviewAfterTeacherPass } from "./review";
 import { recordTeacherPass } from "./teacher-task-batches";
 
@@ -110,11 +109,8 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
       };
     }
     const { item, question } = member;
-    const options = readOptions(question.options);
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
-    const card: RoundTestCard = options.length
-      ? { ...identity, mode: "choice", options }
-      : { ...identity, mode: "self-assessment", ...(question.revealedAt ? revealedAnswer(question) : {}) };
+    const card = storedAssessmentQuestionHandler(question).card(identity, question);
     return { ...common, phase: "test", card, position: index + 1, roundTotal: order.length };
   }
 
@@ -444,13 +440,11 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   const source = question.roundQuestion ?? (item._count.teacherBatches && roundMember
     ? { ...roundMember, position: roundMember.testPosition }
     : null);
-  const options = readOptions(question.options);
+  const handler = storedAssessmentQuestionHandler(question);
   if (submission) {
-    const sameAnswer = submission.userId === userId && (
-      input.action === "self-assess" && options.length === 0 && submission.answer === String(input.passed)
-      || input.action === "answer" && options.length > 0 && submission.answer === input.answer
-    );
-    if (!sameAnswer) return conflict();
+    if (submission.userId !== userId || input.action === "reveal" || !handler.matchesSubmission(input, submission.answer)) {
+      return conflict();
+    }
     const result = toAnswerResult(submission, question);
     const state = item.session.active ? await readState(tx, userId, round, now) : undefined;
     return { phase: "replayed-answer", result, state, answerFeedback: answerFeedback(submission, source) };
@@ -465,15 +459,14 @@ async function actOnQuestion(tx: Tx, userId: string, input: RoundQuestionAction,
   if (current?.questionId !== question.id) return conflict();
 
   if (input.action === "reveal") {
-    if (options.length) throw new LearningError("这道题需要选择释义。", 400);
+    handler.validateReveal(question);
     if (!question.revealedAt) {
       await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
     }
     return readState(tx, userId, round, now);
   }
 
-  validateStudyAnswer(input, options, question.revealedAt);
-  const correct = isCorrectStudyAnswer(input, question.meaning);
+  const correct = handler.judge(input, question);
   let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
   if (correct) {
     const assessment = current.assessment;
