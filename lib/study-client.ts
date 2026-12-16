@@ -12,7 +12,7 @@ type StudyRequest =
   | { action: "daily-goal"; goal: number };
 
 export class StudyRequestError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(message: string, readonly code?: string, readonly status?: number) {
     super(message);
   }
 }
@@ -25,7 +25,7 @@ export async function postStudy<T>(endpoint: string, input: StudyRequest | Learn
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new StudyRequestError(error?.message ?? "学习请求失败，请重试。", error?.code);
+    throw new StudyRequestError(error?.message ?? "学习请求失败，请重试。", error?.code, response.status);
   }
   return response.json();
 }

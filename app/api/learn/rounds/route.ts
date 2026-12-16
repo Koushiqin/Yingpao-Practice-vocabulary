@@ -54,8 +54,7 @@ async function handleRound(request: Request, userId: string) {
     return Response.json(await runLearnRound(userId, input));
   } catch (error) {
     if (error instanceof LearningError) {
-      const code = input.action === "recover-question" && error.status === 409 ? "question-recovery-expired" : undefined;
-      return Response.json({ message: error.message, code }, { status: error.status });
+      return Response.json({ message: error.message, code: error.code }, { status: error.status });
     }
     throw error;
   }

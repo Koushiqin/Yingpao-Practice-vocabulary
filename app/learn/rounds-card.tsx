@@ -140,7 +140,8 @@ export function RoundsCard({ endpoint, legacyEndpoint, demo }: { endpoint: strin
       });
       return true;
     }).catch(failure => {
-      if (recovery && failure instanceof StudyRequestError && failure.code === "question-recovery-expired") {
+      if (recovery && failure instanceof StudyRequestError
+        && (failure.status === 401 || failure.code === "question-recovery-expired")) {
         recoveryContext.current = null;
         saveRecovery(recoveryKey, null);
         setView({});

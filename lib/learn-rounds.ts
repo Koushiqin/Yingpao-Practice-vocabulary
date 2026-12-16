@@ -301,7 +301,7 @@ function recoverPendingQuestion(userId: string, expected: QuestionRecovery): Pro
     const round = await tx.learnRound.findFirst({
       where: { sessionId: expected.sessionId, session: { userId, kind: "LEARN", active: true } },
     });
-    if (!round) return conflict();
+    if (!round) throw new LearningError(refreshLearningMessage, 409, "question-recovery-expired");
     const state = await readState(tx, userId, round, now);
     const candidate = state[pendingCandidate];
     if (state.phase !== "question-unavailable" || !candidate?.hasConfiguredCandidate) return state;

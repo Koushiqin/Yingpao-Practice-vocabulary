@@ -207,14 +207,26 @@ test("configured teacher assessments through the study routes", async t => {
     });
     await recover(id, snapshot, 503);
     unavailable = false;
-    await recover("different-student", snapshot, 409);
+    const unowned = await recover("different-student", snapshot, 409);
+    assert.equal(unowned.code, "question-recovery-expired");
+    const missing = await recover(id, { ...snapshot, sessionId: "missing-session" }, 409);
+    assert.equal(missing.code, "question-recovery-expired");
     await recover(id, { ...snapshot, candidateIndex: -1 }, 400);
+    const where = { id: snapshot.roundQuestionId };
+    const { candidateOrder } = await db.learnRoundQuestion.findUniqueOrThrow({ where });
+    await db.learnRoundQuestion.update({ where, data: { candidateOrder: Prisma.JsonNull } });
+    try {
+      const conflict = await recover(id, snapshot, 409);
+      assert.equal(conflict.code, undefined);
+      assert.equal(conflict.message, unowned.message);
+    } finally {
+      await db.learnRoundQuestion.update({ where, data: { candidateOrder } });
+    }
     const paused = await recover(id, snapshot);
     assert.equal(paused.roundQuestionId, snapshot.roundQuestionId);
     assert.equal(paused.position, 2);
     assert.equal(paused.canRetry, true);
     assert.equal(paused.questionRecovery, undefined);
-    const where = { id: snapshot.roundQuestionId };
     for (const data of [
       { candidateIndex: 0, questionPause: "later" },
       { candidateIndex: 1, questionPause: null },

@@ -413,11 +413,14 @@ async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
         const requests = JSON.parse(sessionStorage.getItem("fixture-recovery-requests") ?? "[]");
         requests.push(body);
         sessionStorage.setItem("fixture-recovery-requests", JSON.stringify(requests));
-        if (body.action === "recover-question" && requests.length === 2) {
-          const { questionRecovery, ...state } = pending;
-          return Response.json({ ...state, canRetry: true });
+        if (requests.length === 1) {
+          const { status, code, message } = JSON.parse(sessionStorage.getItem("fixture-recovery-failure"));
+          if (!status) throw new TypeError(message);
+          return Response.json({ message, code }, { status });
         }
-        return Response.json({ message: "验收：数据库暂不可读写" }, { status: 503 });
+        if (body.action === "resume") return send(input, init);
+        const { questionRecovery, ...state } = pending;
+        return Response.json({ ...state, canRetry: true });
       }
       const response = await send(input, init);
       if (body.action !== "start-test" || !response.ok) return response;
@@ -436,23 +439,54 @@ async function verifyQuestionRecoveryReload(browser, { sync, switchStudent }) {
     await browser.visible("学习 1 / 1");
     await browser.click("开始测试");
     await browser.visible("重新读取进度");
-    const timeOrigin = await browser.evaluate(() => performance.timeOrigin);
-    await browser.command("Page.reload");
-    await browser.until("整页刷新", () => browser.evaluate(previous => performance.timeOrigin !== previous, timeOrigin));
-    await browser.visible("验收：数据库暂不可读写");
-    await browser.click("重新读取进度");
-    await browser.visible("测试 1 / 1");
-    assert.equal(await browser.buttonPresent("重试"), true);
-    const { pending, requests } = await browser.evaluate(() => ({
-      pending: JSON.parse(sessionStorage.getItem("fixture-pending")),
-      requests: JSON.parse(sessionStorage.getItem("fixture-recovery-requests")),
-    }));
-    const expected = { action: "recover-question", ...pending.questionRecovery };
-    assert.deepEqual(requests, [expected, expected]);
+    const snapshot = await browser.evaluate(() => JSON.parse(sessionStorage.getItem("fixture-pending")).questionRecovery);
+    const recoveryKey = "vocabulary:question-recovery:/api/learn/rounds";
+    const expected = { action: "recover-question", ...snapshot };
+    const readSnapshot = () => browser.evaluate(key => JSON.parse(sessionStorage.getItem(key)), recoveryKey);
+    const readRequests = () => browser.evaluate(() => JSON.parse(sessionStorage.getItem("fixture-recovery-requests")));
+    const reload = async () => {
+      const timeOrigin = await browser.evaluate(() => performance.timeOrigin);
+      await browser.command("Page.reload");
+      await browser.until("整页刷新", () => browser.evaluate(previous => performance.timeOrigin !== previous, timeOrigin));
+    };
+    const failures = [];
+    for (const fixture of [
+      { status: 401, message: "验收：身份校验失败", terminal: true },
+      { status: 409, code: "question-recovery-expired", message: "验收：恢复上下文失效", terminal: true },
+      { status: 409, message: "验收：读取进度冲突", terminal: false },
+      { status: 503, message: "验收：数据库暂不可读写", terminal: false },
+      { message: "验收：读取进度断线", terminal: false },
+    ]) {
+      browser.setScenario(fixture.message);
+      await browser.evaluate((key, snapshot, fixture) => {
+        sessionStorage.setItem(key, JSON.stringify(snapshot));
+        sessionStorage.setItem("fixture-recovery-requests", "[]");
+        sessionStorage.setItem("fixture-recovery-failure", JSON.stringify(fixture));
+      }, recoveryKey, snapshot, fixture);
+      await reload();
+      await browser.visible(fixture.message);
+      const saved = await readSnapshot();
+      await browser.click("重新读取进度");
+      await browser.visible("测试 1 / 1");
+      const requests = await readRequests();
+      assert.deepEqual(requests[0], expected);
+      if (fixture.terminal) {
+        if (saved !== null || requests[1]?.action !== "resume") failures.push(fixture.message);
+        await reload();
+        await browser.visible("测试 1 / 1");
+        assert.deepEqual(await readRequests(), [...requests, { action: "resume" }]);
+      } else {
+        assert.deepEqual(saved, snapshot);
+        assert.deepEqual(requests, [expected, expected]);
+        assert.equal(await browser.buttonPresent("重试"), true);
+      }
+      assert.equal(await readSnapshot(), null);
+    }
+    assert.deepEqual(failures, []);
   } finally {
     await browser.command("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }
-  console.log("整页刷新恢复通过：原考核游标保留，重读进度后仍有一次手动重试。");
+  console.log("整页刷新恢复通过：身份拒绝和失效快照转为普通重读，冲突和暂时失败保留原考核游标及手动重试。");
 }
 
 async function verifyFlow({ origin, workspace, database }, browser) {
