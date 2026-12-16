@@ -68,6 +68,19 @@ test("宿主授权发布和学生首次接收", async t => {
     const corrected = await publish({ ...edge, wordCount: 6 });
     assert.equal(corrected.status, 200);
     assert.deepEqual(await corrected.json(), { taskId: "corrected" });
+
+    const configured = { ...edge, wordCount: 6, taskId: "configured" };
+    assert.equal((await POST(request({ ...configured, assessmentMethods: ["choice"] }))).status, 401);
+    for (const assessmentMethods of [[], null, ["unknown"]]) {
+      assert.equal((await publish({ ...configured, assessmentMethods })).status, 400);
+    }
+    for (const assessmentMethods of [["self-assessment", "choice", "choice"], ["choice", "self-assessment"]]) {
+      const response = await publish({ ...configured, assessmentMethods });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { taskId: configured.taskId });
+    }
+    assert.equal((await publish({ ...configured, assessmentMethods: ["choice"] })).status, 409);
+    assert.equal((await publish(configured)).status, 409);
   });
 
   await t.test("并发发布可重试，首次登录只接收自己的任务", async () => {

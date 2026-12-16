@@ -35,8 +35,15 @@ export async function newLearnItems(
   mode: "planned" | "autonomous" | "unplanned" = process.env.VOCAB_IDENTITY_MODE === "demo" ? "unplanned" : "planned",
 ): Promise<Prisma.StudyItemUncheckedCreateWithoutSessionInput[]> {
   const teacher = await getTeacherCardsForNewGroup(tx, userId, now);
-  const items = teacher.slice(0, capacity).map(({ wordId, batchIds }, position) => ({
-    wordId, position, teacherBatches: { createMany: { data: batchIds.map(batchId => ({ batchId })) } },
+  const selected = teacher.slice(0, capacity);
+  const configured = selected.some(({ batches }) => batches.some(({ methods }) => methods !== undefined));
+  const items: Prisma.StudyItemUncheckedCreateWithoutSessionInput[] = selected.map(({ wordId, batches }, position) => ({
+    wordId, position, teacherBatches: { createMany: { data: batches.map(({ id: batchId }) => ({ batchId })) } },
+    ...(configured && { assessments: { create: [...Map.groupBy(batches, batch => JSON.stringify(batch.methods)).values()]
+      .map(group => ({
+        methods: group[0].methods,
+        batches: { createMany: { data: group.map(({ id: batchId }) => ({ batchId })) } },
+      })) } }),
   }));
   const space = capacity - items.length;
   if (!space) return items;
@@ -58,6 +65,11 @@ async function activeSession(tx: Prisma.TransactionClient, userId: string, kind:
     where: { userId, kind, active: true },
     include: { roundState: { select: { sessionId: true } } },
   });
+  if (kind === "LEARN" && active?.roundState && expectedSessionId === undefined && await tx.studyAssessment.findFirst({
+    where: { item: { sessionId: active.id } }, select: { id: true },
+  })) {
+    throw new LearningError(refreshLearningMessage, 409, "rounds-required");
+  }
   if (active?.roundState || (expectedSessionId !== undefined && active?.id !== expectedSessionId)) {
     throw new LearningError(refreshLearningMessage);
   }
@@ -68,6 +80,9 @@ async function activeSession(tx: Prisma.TransactionClient, userId: string, kind:
     ? (await reviewCandidates(tx, userId, now, reviewCapacity)).map(({ id: wordId }, position) => ({ wordId, position }))
     : await newLearnItems(tx, userId, now, learnCapacity);
   if (!items.length) return null;
+  if (items.some(item => "assessments" in item && item.assessments)) {
+    throw new LearningError(refreshLearningMessage, 409, "rounds-required");
+  }
   return tx.studySession.create({
     data: { userId, kind, items: { create: items } },
   });

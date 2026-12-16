@@ -7,7 +7,7 @@ const defaultCapacities = { learnCapacity: 20, reviewCapacity: 30 };
 const capacityFields = { learnCapacity: true, reviewCapacity: true } as const;
 
 export class LearningError extends Error {
-  constructor(message: string, readonly status = 409) {
+  constructor(message: string, readonly status = 409, readonly code?: "rounds-required") {
     super(message);
   }
 }

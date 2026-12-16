@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AnswerInput, AnswerResult, LearningState, RevealedAnswer, StudyCard, StudyExplanation } from "../../lib/learning-contract";
 import { reviewEmptyMessage } from "../../lib/learning-contract";
 import { routes } from "../../lib/routes";
-import { postStudy } from "../../lib/study-client";
+import { postStudy, StudyRequestError } from "../../lib/study-client";
 
 const kindNames = { PREFIX: "前缀", ROOT: "词根", SUFFIX: "后缀" };
 
@@ -58,12 +58,13 @@ function Explanation({ meaning, explanation }: { meaning: string; explanation?: 
 
 type LearningCardProps = { endpoint: string } & (
   | { review: true; legacy?: never }
-  | { review?: false; legacy: { sessionId: string; resumeRounds: () => void } }
+  | { review?: false; legacy?: { sessionId: string; resumeRounds: () => void } }
 );
 
 export function LearningCard({ endpoint, review = false, legacy }: LearningCardProps) {
   const router = useRouter();
   const legacySessionId = legacy?.sessionId;
+  const resumeRounds = legacy?.resumeRounds;
   const [state, setState] = useState<LearningState | null>(null);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<AnswerResult | null>(null);
@@ -88,12 +89,17 @@ export function LearningCard({ endpoint, review = false, legacy }: LearningCardP
       setResult(null);
       setReviewResultPending(null);
     } catch (failure) {
+      if (!review && failure instanceof StudyRequestError && failure.code === "rounds-required") {
+        if (resumeRounds) resumeRounds();
+        else router.replace(routes.learn);
+        return;
+      }
       setError(failure instanceof Error ? failure.message : "载入失败，请重试。");
     } finally {
       busy.current = false;
       setPending(false);
     }
-  }, [endpoint, legacySessionId]);
+  }, [endpoint, legacySessionId, resumeRounds, review, router]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {

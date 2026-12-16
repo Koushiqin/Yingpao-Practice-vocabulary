@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { normalizeAssessmentMethods, type AssessmentMethod } from "./assessment-methods";
 import { db } from "./db";
 import { learningDay, shanghaiTimeZone } from "./learning-day";
 import { resolveOrCreateStudent } from "./student-identity";
@@ -15,6 +16,7 @@ export type TeacherTaskInput = {
   wordCount: number;
   plannedDays: number;
   studentIds: string[];
+  assessmentMethods?: AssessmentMethod[];
 };
 
 export class TeacherTaskConflictError extends Error {}
@@ -44,6 +46,7 @@ export type TeacherDay = {
 
 export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId: string }> {
   const { taskId, bookId, version, startDay, startPosition, wordCount, plannedDays } = input;
+  const assessmentMethods = normalizeAssessmentMethods(input.assessmentMethods);
   const studentIds = [...new Set(input.studentIds)].sort();
   if (!taskId.trim() || !bookId.trim() || !version.trim() || !studentIds.length || studentIds.some(id => !id.trim())) {
     throw new InvalidTeacherTaskError("任务、词书版本和接收学生均需有效。");
@@ -68,7 +71,8 @@ export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId
       if (saved.bookId === bookId && saved.version === version && saved.startDay === startDay
         && saved.startPosition === startPosition && saved.wordCount === wordCount && saved.plannedDays === plannedDays
         && saved.publishedAt.getTime() === publishedAt.getTime() && savedStudents.length === studentIds.length
-        && studentIds.every((id, index) => savedStudents[index] === id)) {
+        && studentIds.every((id, index) => savedStudents[index] === id)
+        && JSON.stringify(saved.assessmentMethods) === JSON.stringify(assessmentMethods ?? null)) {
         return { taskId };
       }
       throw new TeacherTaskConflictError("该任务编号已使用，不能覆盖原任务。");
@@ -78,7 +82,7 @@ export async function syncTeacherTask(input: TeacherTaskInput): Promise<{ taskId
     const recipients = [];
     for (const studentId of studentIds) recipients.push(await resolveOrCreateStudent(tx, studentId));
     await tx.teacherTask.create({ data: {
-      id: taskId, bookId, version, startPosition, wordCount, startDay, plannedDays, deadline, publishedAt,
+      id: taskId, bookId, version, startPosition, wordCount, startDay, plannedDays, deadline, publishedAt, assessmentMethods,
       words: { createMany: { data: wordIds.map((wordId, offset) => ({ wordId, position: startPosition + offset })) } },
       recipients: { createMany: { data: recipients } },
     } });

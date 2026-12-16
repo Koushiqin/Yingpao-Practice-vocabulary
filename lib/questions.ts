@@ -8,7 +8,7 @@ function normalizedText(text: string) {
 }
 
 type WordMeanings = { meaning: string; meaningZh: string | null; meaningEn: string | null };
-type QuestionWord = WordMeanings & { id: string; spelling: string; meaningVersion: number; examples: Prisma.JsonValue };
+export type QuestionWord = WordMeanings & { id: string; spelling: string; meaningVersion: number; examples: Prisma.JsonValue };
 
 function selectAnswer(word: WordMeanings): { language: keyof WordMeanings; meaning: string } {
   const zh = word.meaningZh?.trim();

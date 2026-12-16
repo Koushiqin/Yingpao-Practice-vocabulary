@@ -144,6 +144,7 @@ model TeacherTask {
   plannedDays   Int
   deadline      String
   publishedAt   DateTime
+  assessmentMethods Json?
   bookVersion   TeacherBookVersion @relation(fields: [bookId, version], references: [bookId, version], onDelete: Restrict)
   words         TeacherTaskWord[]
   recipients    TeacherTaskRecipient[]
@@ -181,6 +182,7 @@ model TeacherTaskBatch {
   recipient TeacherTaskRecipient @relation(fields: [taskId, userId], references: [taskId, userId], onDelete: Restrict)
   words     TeacherTaskBatchWord[]
   items     TeacherStudyItemBatch[]
+  assessments StudyAssessmentBatch[]
 
   @@unique([taskId, userId, day])
 }
@@ -311,6 +313,7 @@ model StudyItem {
   questions StudyQuestion[]
   roundMembers LearnRoundMember[]
   teacherBatches TeacherStudyItemBatch[]
+  assessments StudyAssessment[]
 
   @@unique([sessionId, wordId])
   @@index([sessionId, completed, position])
@@ -329,6 +332,7 @@ model StudyQuestion {
   item           StudyItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
   submission     StudySubmission?
   roundMember    LearnRoundMember?
+  roundQuestion  LearnRoundQuestion?
 
   @@index([itemId])
 }
@@ -350,6 +354,7 @@ model LearnRound {
   successorSessionId String?
   session            StudySession      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   members            LearnRoundMember[]
+  questions          LearnRoundQuestion[]
 }
 
 model LearnRoundMember {
@@ -367,6 +372,44 @@ model LearnRoundMember {
   @@id([sessionId, round, itemId])
   @@unique([sessionId, round, position])
   @@index([itemId])
+}
+
+model StudyAssessment {
+  id        String @id @default(uuid())
+  itemId    String
+  methods   Json?
+  passedAt  DateTime?
+  item      StudyItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  batches   StudyAssessmentBatch[]
+  questions LearnRoundQuestion[]
+
+  @@index([itemId])
+}
+
+model StudyAssessmentBatch {
+  assessmentId String
+  batchId      String
+  assessment   StudyAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  batch        TeacherTaskBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+
+  @@id([assessmentId, batchId])
+  @@index([batchId])
+}
+
+model LearnRoundQuestion {
+  id           String @id @default(uuid())
+  sessionId    String
+  round        Int
+  position     Int
+  assessmentId String
+  questionId   String? @unique
+  state        LearnRound @relation(fields: [sessionId], references: [sessionId], onDelete: Cascade)
+  assessment   StudyAssessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  question     StudyQuestion? @relation(fields: [questionId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, round, assessmentId])
+  @@unique([sessionId, round, position])
+  @@index([assessmentId])
 }
 
 model StudySubmission {

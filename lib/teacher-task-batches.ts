@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { normalizeAssessmentMethods, type AssessmentMethod } from "./assessment-methods";
 import { learningDay, shanghaiTimeZone } from "./learning-day";
 import { taskQuotaOn } from "./teacher-task-range";
 
@@ -19,33 +20,39 @@ export function blockingTeacherBatches(today: string): Prisma.TeacherTaskBatchWh
   ] };
 }
 
+type TeacherCard = {
+  wordId: string;
+  batches: Array<{ id: string; methods: AssessmentMethod[] | undefined }>;
+};
+
 export async function getTeacherCardsForNewGroup(
   tx: Prisma.TransactionClient, userId: string, now: Date,
-): Promise<Array<{ wordId: string; batchIds: string[] }>> {
+): Promise<TeacherCard[]> {
   const day = learningDay(now, 0, shanghaiTimeZone);
   const tasks = await tx.teacherTask.findMany({
     where: { startDay: { lte: day }, recipients: { some: { userId } } },
     orderBy: teacherTaskOrder,
-    select: { id: true, startDay: true, wordCount: true, plannedDays: true },
+    select: { id: true, startDay: true, wordCount: true, plannedDays: true, assessmentMethods: true },
   });
 
-  const cards = new Map<string, { wordId: string; batchIds: string[] }>();
-  function addBatch(batchId: string, words: Array<{ wordId: string }>) {
+  const cards = new Map<string, TeacherCard>();
+  function addBatch(batchId: string, words: Array<{ wordId: string }>, methods: AssessmentMethod[] | undefined) {
     for (const { wordId } of words) {
-      const card = cards.get(wordId);
-      if (card) card.batchIds.push(batchId);
-      else cards.set(wordId, { wordId, batchIds: [batchId] });
+      const card = cards.get(wordId) ?? { wordId, batches: [] };
+      card.batches.push({ id: batchId, methods });
+      cards.set(wordId, card);
     }
   }
 
   for (const task of tasks) {
+    const methods = normalizeAssessmentMethods(task.assessmentMethods ?? undefined);
     const existing = await tx.teacherTaskBatch.findFirst({
       where: { taskId: task.id, userId, ...blockingTeacherBatches(day) },
       orderBy: { day: "asc" },
       include: { words: pendingBatchWords },
     });
     if (existing) {
-      addBatch(existing.id, existing.words);
+      addBatch(existing.id, existing.words, methods);
       continue;
     }
     const pending = await tx.teacherTaskWord.findMany({
@@ -58,7 +65,7 @@ export async function getTeacherCardsForNewGroup(
       data: { taskId: task.id, userId, day, words: { createMany: { data: pending } } },
       select: { id: true },
     });
-    addBatch(batch.id, pending);
+    addBatch(batch.id, pending, methods);
   }
   return [...cards.values()];
 }

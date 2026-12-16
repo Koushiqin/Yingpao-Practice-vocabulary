@@ -37,7 +37,9 @@ async function handleStudyAction(request: Request, kind: StudyKind, userId: stri
     }
     return Response.json({ message: "请求无效。" }, { status: 400 });
   } catch (error) {
-    if (error instanceof LearningError) return Response.json({ message: error.message }, { status: error.status });
+    if (error instanceof LearningError) {
+      return Response.json({ message: error.message, code: error.code }, { status: error.status });
+    }
     throw error;
   }
 }
