@@ -4,6 +4,24 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { gradeChinese, withChineseGrader } from "../lib/assessment-grading.ts";
 
+test("default grading recognizes the local acceptance words", async t => {
+  const originalMode = process.env.VOCAB_GRADING_MODE;
+  delete process.env.VOCAB_GRADING_MODE;
+  t.after(() => {
+    if (originalMode === undefined) delete process.env.VOCAB_GRADING_MODE;
+    else process.env.VOCAB_GRADING_MODE = originalMode;
+  });
+
+  for (const input of [
+    { word: "apple", acceptedMeaningsZh: [], studentAnswerZh: "苹果" },
+    { word: "Bank", acceptedMeaningsZh: ["银行"], studentAnswerZh: "办理存贷款的金融机构" },
+  ]) {
+    await t.test(input.word, async () => {
+      assert.deepEqual(await gradeChinese(input), { kind: "graded", correct: true });
+    });
+  }
+});
+
 test("live grading is opt-in and validates a strict boolean verdict", async t => {
   const configKeys = ["MODE", "URL", "MODEL", "API_KEY"].map(key => "VOCAB_GRADING_" + key);
   const original = configKeys.map(key => process.env[key]);

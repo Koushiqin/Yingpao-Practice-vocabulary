@@ -6,6 +6,13 @@ type ChineseGrader = (input: ChineseGradeInput) => unknown | Promise<unknown>;
 
 const graders = new AsyncLocalStorage<ChineseGrader>();
 const gradingTimeoutMs = 10_000;
+const mockSenses = new Map<string, string[][]>([
+  ["apple", [["苹果"]]],
+  ["bank", [
+    ["银行", "办理存贷款的金融机构", "办理存贷款业务的金融机构"],
+    ["河岸", "河边", "河流的岸边"],
+  ]],
+]);
 const gradingPrompt = [
   "你负责判断学生填写的中文释义是否正确。",
   "acceptedMeaningsZh 非空时，以给定的参考范围为准，准确表达任一给定义项即可通过，参考范围外的义项判错。",
@@ -19,14 +26,11 @@ export function withChineseGrader<T>(grader: ChineseGrader, work: () => T): T {
   return graders.run(grader, work);
 }
 
-// The local simulator only knows the bank fixture used in the specification.
 function mockGrading({ word, acceptedMeaningsZh, studentAnswerZh }: ChineseGradeInput) {
-  if (word !== "bank") throw new Error("No simulated verdict for this word");
-  const senses = [
-    ["银行", "金融机构", "办理存贷款的金融机构", "办理存贷款业务的金融机构"],
-    ["河岸", "河边", "河流的岸边"],
-  ];
-  return { correct: senses.some(aliases => aliases.includes(studentAnswerZh.trim())
+  const senses = mockSenses.get(word.toLowerCase());
+  if (!senses) throw new Error("No simulated verdict for this word");
+  const answer = studentAnswerZh.trim();
+  return { correct: senses.some(aliases => aliases.includes(answer)
     && (!acceptedMeaningsZh.length || acceptedMeaningsZh.some(reference => aliases.includes(reference)))) };
 }
 

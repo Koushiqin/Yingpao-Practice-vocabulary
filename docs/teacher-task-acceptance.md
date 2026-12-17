@@ -76,6 +76,8 @@ npm.cmd run verify:12
 
 本机验收默认使用模拟判分。省略 `VOCAB_GRADING_MODE` 或设置为 `mock` 时，模拟判分无需凭据，也不会发出 HTTP 请求。
 
+本机模拟词表覆盖 `apple` 的「苹果」，以及 `bank` 的「银行」「河岸」和已收录的等价表达。模拟词表查找忽略英文词条大小写，因此 `Bank` 可使用同一套中文义项。双栏英文输入仍按题目快照区分大小写，只忽略首尾空格。词书明示的中文义项和别名继续优先走本地精确匹配。进入模拟判分时，单独填写「金融机构」会判错，「办理存贷款的金融机构」可匹配「银行」义项。表外词未命中本地参考时会保留原题和原答案等待重试。使用开放词表的教师环境应配置可用的 `live` 判分服务。
+
 要连接 Chat Completions 兼容服务，请在服务端配置以下变量。
 
 | 变量 | 用途 |
@@ -87,7 +89,7 @@ npm.cmd run verify:12
 
 请求超时为 10 秒。调用失败或返回不合规时，原题原答案可继续重试。判分请求的题目数据只有英文词、参考义项和学生答案。
 
-运行 `node --env-file=tests/demo.env --import tsx --test tests/assessment-grading.test.mjs` 可通过本机回环假服务验证配置、请求与响应行为，无需真实密钥。
+运行 `node --env-file=tests/demo.env --import tsx --test tests/assessment-grading.test.mjs tests/teacher-task-fill-ins.test.mjs` 可核验默认模拟判分、两类参考范围下的六组判错与下一轮补考，并通过本机回环假服务验证 `live` 配置、请求、响应和超时。回环验收使用测试凭据和预设响应，覆盖判分接口行为。真实服务的判分效果需在对应环境验收。
 
 ## 五题型本机联合验收
 

@@ -154,6 +154,76 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
     assert.equal((await start("english-display", next)).card.mode, code);
   });
 
+  await t.test("default mock grades acceptance words and rejects incomplete or mixed meanings", async t => {
+    const originalMode = process.env.VOCAB_GRADING_MODE;
+    delete process.env.VOCAB_GRADING_MODE;
+    t.after(() => {
+      if (originalMode === undefined) delete process.env.VOCAB_GRADING_MODE;
+      else process.env.VOCAB_GRADING_MODE = originalMode;
+    });
+
+    async function makeSource(version, wordId, references) {
+      const source = { bookId: primary.bookId, version };
+      await db.teacherBookVersion.create({ data: { ...source, bookTitle: version,
+        words: { create: { wordId, position: 1 } } } });
+      await meanings(source, references, wordId);
+      return source;
+    }
+
+    async function checkSnapshot(card, word, acceptedMeaningsZh) {
+      assert.equal(card.mode, code);
+      const { fillSnapshot } = await db.studyQuestion.findUniqueOrThrow({
+        where: { id: card.questionId }, select: { fillSnapshot: true },
+      });
+      assert.deepEqual(fillSnapshot, { word, acceptedMeaningsZh });
+    }
+
+    for (const { id, spelling, meaning, references, answer } of [
+      { id: "mock-apple", spelling: "apple", meaning: "苹果", references: [], answer: "苹果" },
+      { id: "mock-capitalized-bank", spelling: "Bank", meaning: "银行", references: ["银行"],
+        answer: "办理存贷款的金融机构" },
+    ]) {
+      await t.test(spelling + " is accepted through the default mock", async () => {
+        await db.word.create({ data: { id, spelling, meaning } });
+        const source = await makeSource(id, id, references);
+        await publish(id, id, source);
+        const { card } = await start(id);
+        await checkSnapshot(card, spelling, references);
+        assert.ok(!references.includes(answer));
+        const result = await round(id, fill(card, answer));
+        assert.equal(result.phase, "complete");
+        assert.equal(result.answerFeedback.correct, true);
+      });
+    }
+
+    await db.word.update({ where: { id: "bank" }, data: { meaningZh: null } });
+    for (const [label, references] of [["with-reference", ["银行"]], ["without-reference", []]]) {
+      const source = await makeSource(label, "bank", references);
+      for (const [index, answer] of ["金融机构", "存款", "银行、铁路"].entries()) {
+        await t.test(`${label} rejects ${answer} and allows a correct answer next round`, async () => {
+          const id = `mock-${label}-${index}`;
+          await publish(id, id, source);
+          const first = await start(id);
+          await checkSnapshot(first.card, "bank", references);
+          const wrong = await round(id, fill(first.card, answer));
+          assert.equal(wrong.phase, "mistakes");
+          assert.equal(wrong.answerFeedback.correct, false);
+          assert.deepEqual(wrong.mistakes.map(({ wordId }) => wordId), ["bank"]);
+          assert.deepEqual(await counts(id), { [id]: 0 });
+
+          const study = await round(id, { action: "continue", ...cursor(wrong) });
+          const retake = await start(id, study);
+          assert.equal(retake.round, first.round + 1);
+          await checkSnapshot(retake.card, "bank", references);
+          const done = await round(id, fill(retake.card, "办理存贷款的金融机构"));
+          assert.equal(done.phase, "complete");
+          assert.equal(done.answerFeedback.correct, true);
+          assert.deepEqual(await counts(id), { [id]: 1 });
+        });
+      }
+    }
+  });
+
   await t.test("pending fill survives reload and rejects late grading results across learning days", async () => {
     const id = "pending";
     const { id: bookId } = await as(id, () => post(books, { action: "create", title: "快照验收" }, 201));
