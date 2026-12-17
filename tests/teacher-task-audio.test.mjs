@@ -313,6 +313,17 @@ test("teacher listening assessments through the study and audio routes", async t
       assert.equal(replay.phase, "replayed-answer");
       assert.equal(replay.result.firstLearnedAt, "2026-12-16T16:00:01.000Z");
       assert.equal(replay.result.dueOn, "2026-12-18");
+
+      const where = { questionId: card.questionId };
+      const saved = await db.studySubmission.findUniqueOrThrow({ where });
+      assert.equal(saved.answer, '[" Bank ","办理存贷款的金融机构"]');
+      // Seed the historical wire value independently of the current writer.
+      await db.studySubmission.update({ where, data: { answer: '["  Bank  "," 办理存贷款的金融机构 "]' } });
+      const historical = { answerEn: "  Bank  ", answerZh: " 办理存贷款的金融机构 " };
+      assert.deepEqual(await submit("dual-retry", card, historical), replay);
+      await submit("dual-retry", card, { ...historical, answerEn: historical.answerEn.trim() }, 409);
+      await submit("dual-retry", card, { ...historical, answerZh: historical.answerZh.trim() }, 409);
+      assert.equal(await progress("dual-retry"), 1);
     });
 
     const lost = await first("dual-lost-audio");

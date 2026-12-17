@@ -504,6 +504,10 @@ async function checkQuestionAudio(userId: string, input: CheckQuestionAudio): Pr
   });
 }
 
+function encodeDualFillAnswer(answerEn: string, answerZh: string): string {
+  return JSON.stringify([answerEn, answerZh]);
+}
+
 async function actOnQuestion(
   tx: Tx, userId: string, input: RoundQuestionAction, now: Date, grading?: GradeCompletion,
 ): Promise<(LearnRoundResponse & CandidateContext) | GradeClaim> {
@@ -550,7 +554,9 @@ async function actOnQuestion(
   if (submission) {
     const sameAnswer = fillAction
       ? input.action === "retry-grading"
-        || (dualFill ? JSON.stringify([input.answerEn, input.answerZh]) : input.answerZh) === submission.answer
+        || (dualFill
+          ? input.answerEn !== undefined && encodeDualFillAnswer(input.answerEn, input.answerZh) === submission.answer
+          : input.answerZh === submission.answer)
       : input.action !== "reveal" && handler.matchesSubmission(input, submission.answer);
     if (submission.userId !== userId || !sameAnswer) {
       return conflict();
@@ -586,8 +592,13 @@ async function actOnQuestion(
       && (pendingGrading.answerZh !== input.answerZh || pendingGrading.answerEn !== (input.answerEn ?? null))) return conflict();
     const answerZh = input.action === "fill-answer" ? input.answerZh : pendingGrading?.answerZh;
     const answerEn = input.action === "fill-answer" ? input.answerEn : pendingGrading?.answerEn;
-    if (answerZh === undefined || (dualFill && !answerEn)) return conflict();
-    answer = dualFill ? JSON.stringify([answerEn, answerZh]) : answerZh;
+    if (answerZh === undefined) return conflict();
+    if (dualFill) {
+      if (!answerEn) return conflict();
+      answer = encodeDualFillAnswer(answerEn, answerZh);
+    } else {
+      answer = answerZh;
+    }
     if (grading) {
       if (pendingGrading?.claimId !== grading.claimId) return readState(tx, userId, round, now);
       if (grading.result.kind !== "graded") {

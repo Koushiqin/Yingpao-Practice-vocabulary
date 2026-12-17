@@ -66,7 +66,9 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
       const failure = await round("answer-length", fill(card, "字".repeat(501)), 400);
       assert.match(failure.message, /最多.*500/);
       assert.deepEqual((await round("answer-length")).card, card);
-      assert.equal((await round("answer-length", fill(card, "银行"))).answerFeedback.correct, true);
+      assert.equal((await round("answer-length", fill(card, " 银行 "))).answerFeedback.correct, true);
+      const saved = await db.studySubmission.findUniqueOrThrow({ where: { questionId: card.questionId } });
+      assert.equal(saved.answer, " 银行 ");
     });
   });
 
@@ -95,21 +97,41 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
       assert.equal((await round("out-of-range", fill(other.card, "河岸"))).answerFeedback.correct, false);
       assert.equal(gradingCalls, 1);
     });
-    let n = 0;
-    for (const source of alternatives) {
-      const id = "source-" + ++n;
-      await publish(id, id + "-bank", primary);
-      await publish(id, id + "-shore", source);
-      const active = await start(id);
-      assert.equal(active.roundTotal, 2);
-      assert.equal(active.total, 1);
-      const result = await withGrader(({ acceptedMeaningsZh }) => {
-        assert.deepEqual(acceptedMeaningsZh, ["河岸"]);
-        return { correct: false };
-      }, () => round(id, fill(active.card, "银行")));
-      assert.deepEqual(await counts(id), { [id + "-bank"]: Number(result.answerFeedback.correct), [id + "-shore"]: 0 });
-      const answer = result.answerFeedback.correct ? "河岸" : "银行";
-      assert.equal((await round(id, fill(result.card, answer))).answerFeedback.correct, true);
+    for (const [index, source] of alternatives.entries()) {
+      const id = index === 0 ? "same-book-different-version" : "different-book-same-version";
+      await t.test(id, async () => {
+        const bankTask = id + "-bank";
+        const shoreTask = id + "-shore";
+        await publish(id, bankTask, primary);
+        await publish(id, shoreTask, source);
+        const active = await start(id);
+        assert.equal(active.roundTotal, 2);
+        assert.equal(active.total, 1);
+        assert.deepEqual(await counts(id), { [bankTask]: 0, [shoreTask]: 0 });
+
+        // Use the saved reference to answer the first displayed question correctly in either shuffle order.
+        const { fillSnapshot } = await db.studyQuestion.findUniqueOrThrow({ where: { id: active.card.questionId } });
+        const firstAnswer = fillSnapshot.acceptedMeaningsZh[0];
+        assert.ok(firstAnswer === "银行" || firstAnswer === "河岸");
+        const bankFirst = firstAnswer === "银行";
+        const firstTask = bankFirst ? bankTask : shoreTask;
+        const secondTask = bankFirst ? shoreTask : bankTask;
+        const first = await round(id, fill(active.card, firstAnswer));
+        assert.equal(first.answerFeedback.correct, true);
+        assert.equal(first.phase, "test");
+        assert.equal(first.position, 2);
+        assert.equal(first.completed, 0);
+        assert.equal(first.todayLearned, 0);
+        assert.deepEqual(await counts(id), { [firstTask]: 1, [secondTask]: 0 });
+
+        const nextAnswer = bankFirst ? "河岸" : "银行";
+        const second = await round(id, fill(first.card, nextAnswer));
+        assert.equal(second.answerFeedback.correct, true);
+        assert.equal(second.phase, "complete");
+        assert.equal(second.completed, 1);
+        assert.equal(second.todayLearned, 1);
+        assert.deepEqual(await counts(id), { [bankTask]: 1, [shoreTask]: 1 });
+      });
     }
     t.mock.method(Math, "random", () => 0);
     const methods = [code, "self-assessment"];
