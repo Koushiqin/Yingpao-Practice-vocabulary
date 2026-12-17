@@ -1,5 +1,5 @@
 import { Prisma, type StudyQuestion } from "@prisma/client";
-import { isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
+import { assessmentCapabilities, isAssessmentMethod, type AssessmentMethod } from "./assessment-methods";
 import { assessmentAudioUrl, readAssessmentAudio, TemporaryAssessmentAudioError } from "./assessment-audio";
 import { readAcceptedMeaningsZh, readFixedChoice, type AssessmentBuildContext } from "./assessment-materials";
 import type { RoundTestCard } from "./learn-rounds-contract";
@@ -17,13 +17,25 @@ export type AssessmentQuestionBuild =
 export type RoundCardIdentity = QuestionRef & Pick<StudyCard, "wordId" | "spelling">;
 export type AssessmentQuestionSnapshot = Pick<StudyQuestion, "assessmentMethod" | "options" | "revealedAt" | "meaning" | "explanation">;
 
-export type AssessmentQuestionHandler = {
+type QuestionBuilder = {
   build(tx: Prisma.TransactionClient, userId: string, word: AssessmentWord, context?: AssessmentBuildContext): Promise<AssessmentQuestionBuild>;
+};
+
+type FillQuestionHandler = QuestionBuilder & {
+  kind: "fill";
+  requiresEnglish: boolean;
+  card(ref: RoundCardIdentity, question: AssessmentQuestionSnapshot): Exclude<RoundTestCard, { mode: "choice" | "self-assessment" }>;
+};
+
+type SynchronousQuestionHandler = QuestionBuilder & {
+  kind: "choice" | "self-assessment";
   card(ref: RoundCardIdentity, question: AssessmentQuestionSnapshot): RoundTestCard;
   validateReveal(question: AssessmentQuestionSnapshot): void;
   judge(input: AnswerInput, question: AssessmentQuestionSnapshot): boolean;
   matchesSubmission(input: AnswerInput, answer: string): boolean;
 };
+
+export type AssessmentQuestionHandler = FillQuestionHandler | SynchronousQuestionHandler;
 
 export function assessmentCandidates(methods: readonly AssessmentMethod[], random = Math.random): AssessmentMethod[] {
   const order = [...new Set(methods)];
@@ -48,10 +60,6 @@ function requireChoiceAnswer(): never {
   throw new LearningError("这道题需要选择释义。", 400);
 }
 
-function requireFillAnswer(): never {
-  throw new LearningError("这道题需要填写中文释义。", 400);
-}
-
 async function buildFillQuestion(
   tx: Prisma.TransactionClient, word: AssessmentWord, context?: AssessmentBuildContext, audioAssetId?: string,
 ): Promise<AssessmentQuestionBuild> {
@@ -62,8 +70,10 @@ async function buildFillQuestion(
   } };
 }
 
-function audioFillHandler(mode: "audio-to-chinese-fill" | "audio-to-english-chinese-fill"): AssessmentQuestionHandler {
+function audioFillHandler(mode: "audio-to-chinese-fill" | "audio-to-english-chinese-fill"): FillQuestionHandler {
+  const { kind, requiresEnglish } = assessmentCapabilities(mode);
   return {
+    kind, requiresEnglish,
     async build(tx, _userId, word, context) {
       const asset = await tx.assessmentAudioAsset.findUnique({ where: { wordId: word.id }, select: { id: true } });
       if (!asset) return { kind: "unavailable" };
@@ -75,9 +85,6 @@ function audioFillHandler(mode: "audio-to-chinese-fill" | "audio-to-english-chin
     card: ({ questionId, submissionId }) => ({
       questionId, submissionId, mode, audioUrl: assessmentAudioUrl("question", questionId),
     }),
-    validateReveal: requireFillAnswer,
-    judge: requireFillAnswer,
-    matchesSubmission: () => false,
   };
 }
 
@@ -85,6 +92,7 @@ const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
   "audio-to-chinese-fill": audioFillHandler("audio-to-chinese-fill"),
   "audio-to-english-chinese-fill": audioFillHandler("audio-to-english-chinese-fill"),
   choice: {
+    kind: assessmentCapabilities("choice").kind,
     async build(tx, userId, word, context) {
       if (context?.choicePolicy !== "fixed") return buildQuestion(word, () => questionOptions(tx, userId, word));
       const fixed = context.source && await readFixedChoice(tx, context.source, word.id);
@@ -103,13 +111,13 @@ const handlers: Record<AssessmentMethod, AssessmentQuestionHandler> = {
     matchesSubmission: (input, answer) => input.action === "answer" && input.answer === answer,
   },
   "english-to-chinese-fill": {
+    kind: assessmentCapabilities("english-to-chinese-fill").kind,
+    requiresEnglish: assessmentCapabilities("english-to-chinese-fill").requiresEnglish,
     build: (tx, _userId, word, context) => buildFillQuestion(tx, word, context),
     card: (ref) => ({ ...ref, mode: "english-to-chinese-fill" }),
-    validateReveal: requireFillAnswer,
-    judge: requireFillAnswer,
-    matchesSubmission: () => false,
   },
   "self-assessment": {
+    kind: assessmentCapabilities("self-assessment").kind,
     build: (_tx, _userId, word) => buildQuestion(word),
     card: (ref, question) => ({
       ...ref, mode: "self-assessment", ...(question.revealedAt ? revealedAnswer(question) : {}),

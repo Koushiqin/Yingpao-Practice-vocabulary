@@ -5,7 +5,7 @@ import { gradeChinese, type ChineseGradeInput, type ChineseGradeResult } from ".
 import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
 import { db } from "./db";
-import { fillAnswerMaxLength, type CheckQuestionAudio, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState, type QuestionRecovery, type RoundAnswerFeedback } from "./learn-rounds-contract";
+import { fillAnswerMaxLength, type CheckQuestionAudio, type LearnRoundAction, type LearnRoundResponse, type LearnRoundState, type QuestionRecovery, type RoundAnswerFeedback, type RoundTestCard } from "./learn-rounds-contract";
 import { countLearnedToday, newLearnItems, recordLearnItemPass, recordNewWordPass, toAnswerResult } from "./learning";
 import { questionContent, questionOptions, revealedAnswer } from "./questions";
 import { inStudyTransaction, LearningError, readStudyCapacities, refreshLearningMessage } from "./sessions";
@@ -120,13 +120,17 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
     }
     const { item, question } = member;
     const identity = { wordId: item.wordId, spelling: item.word.spelling, questionId: question.id, submissionId: question.submissionId };
-    let card = storedAssessmentQuestionHandler(question).card(identity, question);
-    if ((card.mode === "english-to-chinese-fill" || "audioUrl" in card) && question.pendingGrading) {
+    const handler = storedAssessmentQuestionHandler(question);
+    let card: RoundTestCard;
+    if (handler.kind === "fill" && question.pendingGrading) {
       const { answerZh, answerEn, failure, claimExpiresAt } = question.pendingGrading;
-      card = { ...card, pendingGrading: {
-        status: failure || claimExpiresAt <= now ? "retry" : "grading", answerZh,
+      const status = failure || claimExpiresAt <= now ? "retry" : "grading";
+      card = { ...handler.card(identity, question), pendingGrading: {
+        status, answerZh,
         ...(answerEn !== null && { answerEn }),
       } };
+    } else {
+      card = handler.card(identity, question);
     }
     return { ...common, phase: "test", card, position: index + 1, roundTotal: order.length };
   }
@@ -536,8 +540,8 @@ async function actOnQuestion(
     : null);
   const handler = storedAssessmentQuestionHandler(question);
   const fillAction = input.action === "fill-answer" || input.action === "retry-grading";
-  const dualFill = question.assessmentMethod === "audio-to-english-chinese-fill";
-  const storedFill = dualFill || question.assessmentMethod === "english-to-chinese-fill" || question.assessmentMethod === "audio-to-chinese-fill";
+  const storedFill = handler.kind === "fill";
+  const dualFill = storedFill && handler.requiresEnglish;
   if (fillAction && !storedFill) return conflict();
   if (storedFill && !fillAction) throw new LearningError("这道题需要填写中文释义。", 400);
   if (input.action === "fill-answer") {
@@ -552,12 +556,12 @@ async function actOnQuestion(
     }
   }
   if (submission) {
-    const sameAnswer = fillAction
+    const sameAnswer = storedFill
       ? input.action === "retry-grading"
-        || (dualFill
+        || (input.action === "fill-answer" && (dualFill
           ? input.answerEn !== undefined && encodeDualFillAnswer(input.answerEn, input.answerZh) === submission.answer
-          : input.answerZh === submission.answer)
-      : input.action !== "reveal" && handler.matchesSubmission(input, submission.answer);
+          : input.answerZh === submission.answer))
+      : !fillAction && input.action !== "reveal" && handler.matchesSubmission(input, submission.answer);
     if (submission.userId !== userId || !sameAnswer) {
       return conflict();
     }
@@ -575,17 +579,9 @@ async function actOnQuestion(
   if (selected?.entry.questionId !== question.id) return conflict();
   const { entry: current, index: currentIndex } = selected;
 
-  if (input.action === "reveal") {
-    handler.validateReveal(question);
-    if (!question.revealedAt) {
-      await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
-    }
-    return readState(tx, userId, round, now);
-  }
-
   let correct: boolean;
   let answer: string;
-  if (fillAction) {
+  if (storedFill) {
     const snapshot = readFillSnapshot(question.fillSnapshot);
     if (!snapshot) return conflict();
     if (input.action === "fill-answer" && pendingGrading
@@ -626,9 +622,17 @@ async function actOnQuestion(
       });
       return { phase: "grading-claimed", claimId, gradingInput: { ...snapshot, studentAnswerZh: answerZh } };
     }
-  } else {
+  } else if (input.action === "reveal") {
+    handler.validateReveal(question);
+    if (!question.revealedAt) {
+      await tx.studyQuestion.update({ where: { id: question.id }, data: { revealedAt: now } });
+    }
+    return readState(tx, userId, round, now);
+  } else if (!fillAction) {
     correct = handler.judge(input, question);
     answer = input.action === "answer" ? input.answer : String(input.passed);
+  } else {
+    return conflict();
   }
   let progress: { firstLearnedAt: Date; dueOn: string | null } | null = null;
   if (correct) {

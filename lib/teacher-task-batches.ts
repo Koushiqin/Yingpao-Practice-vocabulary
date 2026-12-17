@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { normalizeAssessmentMethods, type AssessmentMethod } from "./assessment-methods";
+import { assessmentCapabilities, normalizeAssessmentMethods, type AssessmentMethod } from "./assessment-methods";
 import type { AssessmentBuildContext } from "./assessment-materials";
 import { learningDay, shanghaiTimeZone } from "./learning-day";
 import { taskQuotaOn } from "./teacher-task-range";
@@ -49,8 +49,7 @@ export async function getTeacherCardsForNewGroup(
   for (const task of tasks) {
     const methods = normalizeAssessmentMethods(task.assessmentMethods ?? undefined);
     const { choicePolicy, bookId, version } = task;
-    const usesVersionedMeanings = methods?.some(method =>
-      method === "english-to-chinese-fill" || method === "audio-to-chinese-fill" || method === "audio-to-english-chinese-fill");
+    const usesVersionedMeanings = methods?.some(method => assessmentCapabilities(method).requiresVersionedMeanings);
     const source = choicePolicy === "fixed" || usesVersionedMeanings ? { bookId, version } : null;
     const existing = await tx.teacherTaskBatch.findFirst({
       where: { taskId: task.id, userId, ...blockingTeacherBatches(day) },
