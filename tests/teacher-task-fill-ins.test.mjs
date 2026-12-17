@@ -290,6 +290,8 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
     let winningRetry;
     try {
       await Promise.race([called, late.then(() => assert.fail("grading was never claimed"))]);
+      const where = { questionId: card.questionId };
+      const oldClaim = await db.pendingAssessmentGrading.findUniqueOrThrow({ where });
       const concurrent = await withGrader(() => assert.fail("duplicate grading call"), () => round(id, original));
       assert.equal(concurrent.card.pendingGrading.status, "grading");
       assert.deepEqual(await counts(id), { [id]: 0 });
@@ -299,11 +301,17 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
       assert.equal((await round(id)).card.pendingGrading.status, "retry");
       winningRetry = withGrader(async input => { checkInput(input); retryEntered(); return releaseRetry; }, () => round(id, retry));
       await Promise.race([retryCalled, winningRetry.then(() => assert.fail("retry was never claimed"))]);
-      finish({ correct: false });
+      const currentClaim = await db.pendingAssessmentGrading.findUniqueOrThrow({ where });
+      assert.notEqual(currentClaim.claimId, oldClaim.claimId);
+      finish({ correct: true });
       const stale = await late;
       assert.equal(stale.card.pendingGrading.status, "grading");
       assert.equal(stale.answerFeedback, undefined);
+      assert.equal(stale.completed, 0);
+      assert.equal(stale.todayLearned, 0);
       assert.deepEqual(await counts(id), { [id]: 0 });
+      assert.deepEqual(await db.pendingAssessmentGrading.findUniqueOrThrow({ where }), currentClaim);
+      assert.equal(await db.studySubmission.findUnique({ where }), null);
       finishRetry({ correct: true });
       const done = await winningRetry;
       assert.equal(done.phase, "complete");
@@ -322,5 +330,48 @@ test("Chinese fill-ins through teacher publish and learn routes", async t => {
       await winningRetry?.catch(() => {});
       t.mock.timers.setTime(initialTime.getTime());
     }
+  });
+
+  await t.test("a lost fill settlement response replays the original verdict without settling twice", async () => {
+    const id = "lost-fill-settlement";
+    await meanings(primary, ["银行"]);
+    await publish(id);
+    const { card } = await start(id);
+    const answer = fill(card, " 办理存贷款的金融机构 ");
+    const retry = { action: "retry-grading", ...ref(card) };
+    const where = { questionId: card.questionId };
+    let gradingCalls = 0;
+    const transaction = db.$transaction;
+    db.$transaction = async (...args) => {
+      const result = await transaction.apply(db, args);
+      if (result?.answerFeedback?.correct) throw new Error("disconnected after fill settlement commit");
+      return result;
+    };
+    const grade = async ({ studentAnswerZh }) => {
+      gradingCalls++;
+      assert.equal(studentAnswerZh, answer.answerZh);
+      return { correct: true };
+    };
+    try {
+      await assert.rejects(withGrader(grade, () => round(id, answer)), /disconnected after fill settlement commit/);
+    } finally {
+      db.$transaction = transaction;
+    }
+
+    assert.equal(await db.pendingAssessmentGrading.findUnique({ where }), null);
+    assert.deepEqual(await counts(id), { [id]: 1 });
+    const settled = await round(id);
+    assert.equal(settled.phase, "complete");
+    assert.equal(settled.completed, 1);
+    assert.equal(settled.todayLearned, 1);
+
+    const replay = await withGrader(grade, () => round(id, answer));
+    assert.equal(replay.phase, "replayed-answer");
+    assert.equal(replay.result.correct, true);
+    assert.equal(replay.result.firstLearnedAt, initialTime.toISOString());
+    assert.equal(replay.result.dueOn, "2026-12-17");
+    assert.deepEqual(await withGrader(grade, () => round(id, retry)), replay);
+    assert.equal(gradingCalls, 1);
+    assert.deepEqual(await counts(id), { [id]: 1 });
   });
 });

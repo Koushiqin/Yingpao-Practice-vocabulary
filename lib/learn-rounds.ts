@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
 import type { LearnRound, LearnRoundQuestion, Prisma, StudySubmission } from "@prisma/client";
 import { assessmentAudioUrl, readAssessmentAudio, type AssessmentAudioScope } from "./assessment-audio";
-import { gradeChinese, type ChineseGradeInput, type ChineseGradeResult } from "./assessment-grading";
+import { gradeChinese, type ChineseGradeInput } from "./assessment-grading";
+import { advanceFillGrading, type FillGradingCompletion } from "./assessment-grading-state";
 import { isAssessmentMethod, normalizeAssessmentMethods } from "./assessment-methods";
 import { assessmentCandidates, buildAssessmentQuestion, isTemporaryQuestionError, storedAssessmentQuestionHandler } from "./assessment-questions";
 import { db } from "./db";
@@ -258,8 +258,6 @@ async function nextGroup(tx: Tx, userId: string, round: LearnRound, active: bool
 type RoundNavigation = Exclude<Extract<LearnRoundAction, { sessionId: string }>, { action: "recover-question" }>;
 type RoundQuestionAction = Exclude<Extract<LearnRoundAction, { questionId: string }>, CheckQuestionAudio>;
 type GradeClaim = { phase: "grading-claimed"; claimId: string; gradingInput: ChineseGradeInput };
-type GradeCompletion = { claimId: string; result: ChineseGradeResult };
-const gradingLeaseMs = 30_000;
 type RetryAction = Extract<LearnRoundAction, { action: "retry-question" }>;
 type PendingQuestion = Extract<LearnRoundState, { phase: "question-unavailable" }> & CandidateContext;
 
@@ -513,7 +511,7 @@ function encodeDualFillAnswer(answerEn: string, answerZh: string): string {
 }
 
 async function actOnQuestion(
-  tx: Tx, userId: string, input: RoundQuestionAction, now: Date, grading?: GradeCompletion,
+  tx: Tx, userId: string, input: RoundQuestionAction, now: Date, grading?: FillGradingCompletion,
 ): Promise<(LearnRoundResponse & CandidateContext) | GradeClaim> {
   const question = await tx.studyQuestion.findFirst({
     where: { id: input.questionId, submissionId: input.submissionId, item: { session: { userId, kind: "LEARN" } } },
@@ -595,33 +593,15 @@ async function actOnQuestion(
     } else {
       answer = answerZh;
     }
-    if (grading) {
-      if (pendingGrading?.claimId !== grading.claimId) return readState(tx, userId, round, now);
-      if (grading.result.kind !== "graded") {
-        await tx.pendingAssessmentGrading.update({
-          where: { questionId: question.id }, data: { failure: grading.result.kind },
-        });
-        return readState(tx, userId, round, now);
-      }
-      correct = grading.result.correct;
-      await tx.pendingAssessmentGrading.delete({ where: { questionId: question.id } });
-    } else if (pendingGrading && (input.action === "fill-answer"
-      || (!pendingGrading.failure && pendingGrading.claimExpiresAt > now))) {
-      return readState(tx, userId, round, now);
-    } else if (dualFill && answerEn?.trim() !== snapshot.word) {
-      correct = false;
-    } else if (!pendingGrading && snapshot.acceptedMeaningsZh.includes(answerZh.trim())) {
-      correct = true;
-    } else {
-      const claimId = randomUUID();
-      const lease = { claimId, claimExpiresAt: new Date(now.getTime() + gradingLeaseMs), failure: null };
-      await tx.pendingAssessmentGrading.upsert({
-        where: { questionId: question.id },
-        create: { questionId: question.id, answerZh, answerEn, ...lease },
-        update: lease,
-      });
-      return { phase: "grading-claimed", claimId, gradingInput: { ...snapshot, studentAnswerZh: answerZh } };
+    const outcome = await advanceFillGrading(tx, {
+      questionId: question.id, snapshot, requiresEnglish: dualFill, answerZh, answerEn: answerEn ?? null,
+      pendingGrading, operation: input.action === "fill-answer" ? "submit" : "retry", now, completion: grading,
+    });
+    if (outcome.kind === "reread") return readState(tx, userId, round, now);
+    if (outcome.kind === "claimed") {
+      return { phase: "grading-claimed", claimId: outcome.claimId, gradingInput: outcome.gradingInput };
     }
+    correct = outcome.correct;
   } else if (input.action === "reveal") {
     handler.validateReveal(question);
     if (!question.revealedAt) {
