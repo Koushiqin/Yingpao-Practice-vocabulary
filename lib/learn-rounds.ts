@@ -66,6 +66,11 @@ function testOrder(members: RoundMember[]) {
   }).sort((a, b) => a.position - b.position);
 }
 
+function currentTestEntry(order: TestEntry[]): { entry: TestEntry; index: number } | null {
+  const index = order.findIndex(entry => !entry.question?.submission);
+  return index < 0 ? null : { entry: order[index], index };
+}
+
 function wrongMembers(members: RoundMember[]) {
   const wrong = testOrder(members).filter(entry => entry.question?.submission?.correct === false);
   return [...Map.groupBy(wrong, entry => entry.itemId).values()].map(([first]) => first);
@@ -95,10 +100,11 @@ async function readState(tx: Tx, userId: string, round: LearnRound, now: Date): 
   }
   if (round.phase === "test") {
     const order = testOrder(members);
-    const index = order.findIndex(member => !member.question?.submission);
-    const member = order[index];
-    if (!member?.question) {
-      const pending = member?.roundQuestion;
+    const current = currentTestEntry(order);
+    if (!current) return conflict();
+    const { entry: member, index } = current;
+    if (!member.question) {
+      const pending = member.roundQuestion;
       if (!pending || !Array.isArray(pending.candidateOrder) || pending.candidateIndex === null) return conflict();
       return {
         ...common, phase: "question-unavailable", position: index + 1, roundTotal: order.length,
@@ -283,7 +289,7 @@ async function retryQuestion(tx: Tx, userId: string, input: RetryAction, now: Da
     };
   }
   if (!state.session.active || state.round !== input.round || state.phase !== "test") return conflict();
-  const current = testOrder(await membersFor(tx, state)).find(row => !row.question?.submission);
+  const current = currentTestEntry(testOrder(await membersFor(tx, state)))?.entry;
   if (current?.roundQuestion?.id !== entry.id) return conflict();
   if (question || entry.retryState !== "unused") return readState(tx, userId, state, now);
   if (input.revision !== state.revision || entry.questionPause !== "retry") return conflict();
@@ -459,7 +465,7 @@ export function roundAudioAsset(userId: string, scope: AssessmentAudioScope, ref
       return item?.word.assessmentAudio?.id ?? null;
     }
     if (round.phase !== "test") return null;
-    const current = testOrder(await membersFor(tx, round)).find(entry => !entry.question?.submission);
+    const current = currentTestEntry(testOrder(await membersFor(tx, round)))?.entry;
     const question = current?.question;
     if (question?.id !== ref || !question.audioAssetId) return null;
     const asset = await tx.assessmentAudioAsset.findUnique({ where: { id: question.audioAssetId }, select: { id: true } });
@@ -484,7 +490,7 @@ async function checkQuestionAudio(userId: string, input: CheckQuestionAudio): Pr
     if (audio.kind !== "missing" || round.phase !== "test" || question.audioAssetId !== original.audioAssetId) {
       return readState(tx, userId, round, now);
     }
-    const current = testOrder(await membersFor(tx, round)).find(entry => !entry.question?.submission);
+    const current = currentTestEntry(testOrder(await membersFor(tx, round)))?.entry;
     const entry = current?.roundQuestion;
     if (current?.question?.id === question.id && !current.question.pendingGrading
       && entry && entry.candidateIndex !== null) {
@@ -559,9 +565,9 @@ async function actOnQuestion(
   }
   const members = await membersFor(tx, round);
   const order = testOrder(members);
-  const currentIndex = order.findIndex(entry => !entry.question?.submission);
-  const current = order[currentIndex];
-  if (current?.questionId !== question.id) return conflict();
+  const selected = currentTestEntry(order);
+  if (selected?.entry.questionId !== question.id) return conflict();
+  const { entry: current, index: currentIndex } = selected;
 
   if (input.action === "reveal") {
     handler.validateReveal(question);

@@ -43,8 +43,8 @@ test("teacher listening assessments through the study and audio routes", async t
     return body;
   };
   const as = (id, work) => withHostStudentResolver(async () => ({ hostStudentId: id }), work);
-  const publish = (id, assessmentMethods = [mode]) => withHostTeacherTaskAuthorizer(async () => true, () =>
-    post(publishRoute, { bookId: "audio-book", version: "v1", taskId: id, studentIds: [id], assessmentMethods,
+  const publish = (id, assessmentMethods = [mode], studentId = id) => withHostTeacherTaskAuthorizer(async () => true, () =>
+    post(publishRoute, { bookId: "audio-book", version: "v1", taskId: id, studentIds: [studentId], assessmentMethods,
       startPosition: 1, wordCount: 1, plannedDays: 1, startDay: "2026-12-16", publishedAt: "2026-12-15T12:00:00Z" }));
   const round = (id, input = { action: "resume" }, status) => as(id, () => post(rounds, input, status));
   const cursor = ({ sessionId, round, revision }) => ({ sessionId, round, revision });
@@ -52,7 +52,8 @@ test("teacher listening assessments through the study and audio routes", async t
   const start = async (id, study) => round(id, { action: "start-test", ...cursor(study ?? await round(id)) });
   const check = (id, card) => round(id, { action: "check-question-audio", ...ref(card) });
   const fill = (id, card, answerZh, status) => round(id, { action: "fill-answer", ...ref(card), answerZh }, status);
-  const progress = id => as(id, async () => (await listStudentTeacherTasks((await requireStudent()).userId, new Date()))[0].passedCount);
+  const tasks = id => as(id, async () => listStudentTeacherTasks((await requireStudent()).userId, new Date()));
+  const progress = async id => (await tasks(id))[0].passedCount;
   async function media(id, url) {
     const { GET } = await import("../app/api/learn/rounds/audio/[scope]/[ref]/route.ts");
     const [, scope, ref] = url.match(/\/audio\/([^/]+)\/([^/]+)$/) ?? [];
@@ -128,6 +129,50 @@ test("teacher listening assessments through the study and audio routes", async t
     assert.equal(missing.position, 1);
   });
 
+  await t.test("corrupt audio is skipped before and after question creation", async t => {
+    await t.test("a four-byte false header cannot generate a listening question", async () => {
+      await writeFile(assetPath, Buffer.from([0xff, 0xe0, 0, 0]));
+      await publish("corrupt-initial");
+      const first = await start("corrupt-initial");
+      assert.equal(first.card.mode, "self-assessment");
+      assert.equal(first.position, 1);
+    });
+
+    await t.test("a truncated last frame replaces the question and preserves task ownership", async () => {
+      const student = "corrupt-replacement";
+      const dualMode = "audio-to-english-chinese-fill";
+      await writeFile(assetPath, mp3);
+      await publish("corrupt-single", [mode], student);
+      await publish("corrupt-dual", [dualMode], student);
+      const original = await start(student);
+      assert.equal(original.roundTotal, 2);
+      assert.ok([mode, dualMode].includes(original.card.mode));
+      const dual = original.card.mode === dualMode;
+      const boundTask = dual ? "corrupt-dual" : "corrupt-single";
+      const otherTask = dual ? "corrupt-single" : "corrupt-dual";
+
+      await writeFile(assetPath, mp3.subarray(0, -1));
+      const replacement = await check(student, original.card);
+      assert.equal(replacement.card.mode, "self-assessment");
+      assert.equal(replacement.position, original.position);
+      assert.equal(replacement.roundTotal, original.roundTotal);
+      assert.notEqual(replacement.card.questionId, original.card.questionId);
+      assert.equal((await media(student, original.card.audioUrl)).status, 404);
+      await round(student, { action: "fill-answer", ...ref(original.card), answerZh: "银行",
+        ...(dual && { answerEn: "bank" }) }, 409);
+      assert.deepEqual((await check(student, original.card)).card, replacement.card);
+
+      await writeFile(assetPath, mp3);
+      await round(student, { action: "reveal", ...ref(replacement.card) });
+      const next = await round(student, { action: "self-assess", ...ref(replacement.card), passed: true });
+      assert.equal(next.position, original.position + 1);
+      assert.equal(next.card.mode, dual ? mode : dualMode);
+      assert.equal(next.todayLearned, 0);
+      assert.deepEqual(Object.fromEntries((await tasks(student)).map(({ taskId, passedCount }) => [taskId, passedCount])),
+        { [boundTask]: 1, [otherTask]: 0 });
+    });
+  });
+
   await t.test("confirmed audio loss and answer acceptance are mutually exclusive", async () => {
     await writeFile(assetPath, mp3);
     await publish("answer-first");
@@ -177,6 +222,9 @@ test("teacher listening assessments through the study and audio routes", async t
         const committed = await db.learnRoundQuestion.findUniqueOrThrow({ where: { id: entry.id } });
         assert.equal(committed.questionId, null);
         assert.equal(committed.candidateIndex, entry.candidateIndex + 1);
+        assert.equal((await media(id, original.card.audioUrl)).status, 404);
+        await fill(id, original.card, "银行", 409);
+        assert.equal(await progress(id), 0);
         const [resumed, repeatedCheck] = await Promise.all([round(id), check(id, original.card)]);
         assert.deepEqual(resumed.card, repeatedCheck.card);
         replacement = resumed;
