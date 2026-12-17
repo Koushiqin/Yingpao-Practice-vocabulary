@@ -106,6 +106,21 @@ npm.cmd run verify:12
 
 功能工作树的 `.superpowers/sdd/2026-12-16-teacher-task-five-assessment-methods/` 保存四份 `task-06-final-*.log`，以及联合场景截图 `task-06-final-five-methods.png`。双路径截图保存于 `.superpowers/verify-12/2026-12-16T12-40-58-097Z-54788/screenshots/`。
 
+## 教师考核审查修复联合验收
+
+四项命令均在 `codex/teacher-five-assessments` 的代码候选 `d3486636edf1eb543c0aa9ed83ec57b75fa7532b` 上运行。浏览器使用本机 Edge，判分使用本机回环假服务，听力使用测试 MP3。
+
+| 命令 | 结果 | 日志文件 |
+| --- | --- | --- |
+| `node scripts/verify-teacher-tasks-browser.mjs` | 退出 0。同组五题型、判分失败后的原答案恢复和重试、永久缺素材后换题、错词回看和次轮结算均通过。音译中播放与换题在 `/` 和 `/vocabulary` 下均通过 | `task-6-teacher-browser.log` |
+| `node scripts/verify-teacher-assessment-entry.mjs` | 退出 0。`/` 和 `/vocabulary` 各通过旧入口跳转和旧组恢复两项 | `task-6-legacy-entry.log` |
+| `npm.cmd run verify:12` | 退出 0，全部 8 个阶段通过。类型检查和 6 项重置测试通过，两个基路径各通过 194 项回归，主流程和 XLSX 浏览器验收均通过 | `task-6-verify-12.log` |
+| `npm.cmd run build` | 退出 0，生产构建通过 | `task-6-build.log` |
+
+两条基路径的回归日志均记录了四字节伪头、截断末帧换题、两种参考范围下的六组中文判错与补考，以及结算响应丢失后的结果重放。
+
+日志和五题型完成截图 `task-6-five-methods.png` 保存在教师工作树的 `.superpowers/sdd/2026-12-17-teacher-assessment-review-fixes/`。双路径主流程截图保存在 `.superpowers/verify-12/2026-12-17T06-57-17-722Z-21468/screenshots/`，其中 `root/` 和 `vocabulary/` 各有 9 张 PNG。
+
 ## 真实宿主验收
 
 等 Task 02B 留下真实验收记录后，使用其宿主版本、身份和授权契约、同步响应契约及经核对的正式词书版本。约定目标数据库、测试环境和迁移方式后，在验证库内演练。保留经过脱敏的环境、版本及结果记录。
